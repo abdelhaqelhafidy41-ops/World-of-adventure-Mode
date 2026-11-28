@@ -83,10 +83,12 @@ const HierarchyRow: React.FC<HierarchyRowProps> = ({
 }) => {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
+  const escapeCancelledRef = useRef(false);
   const longPressHandlers = useLongPress((cx, cy) => onLongPressOpen(cx, cy));
 
   useEffect(() => {
     if (isRenaming) {
+      escapeCancelledRef.current = false;
       inputRef.current?.focus();
       inputRef.current?.select();
     }
@@ -150,14 +152,22 @@ const HierarchyRow: React.FC<HierarchyRowProps> = ({
               if (e.key === 'Enter') {
                 e.preventDefault();
                 e.stopPropagation();
+                escapeCancelledRef.current = false;
                 onSubmitRename();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
+                escapeCancelledRef.current = true;
                 onCancelRename();
               }
             }}
-            onBlur={onSubmitRename}
+            onBlur={() => {
+              if (escapeCancelledRef.current) {
+                escapeCancelledRef.current = false;
+                return;
+              }
+              onSubmitRename();
+            }}
             className="w-full min-w-0 px-1.5 py-0.5 text-[11px] font-mono rounded border border-blue-500 bg-white dark:bg-[#0B0F17] text-slate-900 dark:text-white focus:outline-none"
           />
         ) : (

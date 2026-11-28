@@ -742,7 +742,7 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({
 
       {/* Bottom supported formats footer hint */}
       <div dir="ltr" className="px-3 py-1.5 border-t border-slate-200 dark:border-white/10 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate shrink-0">
-        GLB · GLTF · OBJ · PNG · JPG · WAV · OGG · MP3
+        WOA3D · GLB · GLTF · OBJ · PNG · JPG · WAV · OGG · MP3
       </div>
 
       <ContextMenu

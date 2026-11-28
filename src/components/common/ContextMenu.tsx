@@ -176,7 +176,7 @@ const SubmenuPanel: React.FC<SubmenuPanelProps> = ({
                 onClose();
                 entry.onSelect?.();
               }}
-              className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-xs font-medium rounded-md text-start transition-colors min-h-[34px] touch-target ${
+              className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-xs font-medium rounded-md text-start transition-colors min-h-[44px] sm:min-h-[34px] touch-target ${
                 entry.disabled
                   ? 'opacity-40 cursor-not-allowed text-slate-400'
                   : isNestedOpen
@@ -404,7 +404,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 onClose();
                 entry.onSelect?.();
               }}
-              className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-xs font-medium rounded-md text-start transition-colors min-h-[36px] touch-target ${
+              className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-xs font-medium rounded-md text-start transition-colors min-h-[44px] sm:min-h-[36px] touch-target ${
                 entry.disabled
                   ? 'opacity-40 cursor-not-allowed text-slate-400'
                   : isSubOpen

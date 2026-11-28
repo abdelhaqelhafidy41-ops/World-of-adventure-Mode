@@ -998,15 +998,43 @@ export default function App() {
       a.id === assetId ? { ...a, ...patch } : a
     );
     const updatedAsset = nextAssets.find((a) => a.id === assetId);
-    const nextFiles = activeProject.files.map((f) =>
-      f.assetId === assetId && updatedAsset && !updatedAsset.isImported
-        ? {
-            ...f,
-            content: serializeWoa3dAsset(updatedAsset),
-            updatedAt: now,
+    const nextFiles = activeProject.files.map((f) => {
+      if (
+        f.assetId === assetId &&
+        updatedAsset &&
+        (updatedAsset.format === 'WOA3D' ||
+          updatedAsset.path.toLowerCase().endsWith('.woa3d'))
+      ) {
+        let schemaVersion = CURRENT_MOD_CONTENT_SCHEMA_VERSION;
+        let schemaId: string | undefined;
+        if (f.content) {
+          try {
+            const existingParsed = JSON.parse(f.content) as {
+              schemaVersion?: number;
+              $schema?: string;
+            };
+            if (typeof existingParsed.schemaVersion === 'number') {
+              schemaVersion = existingParsed.schemaVersion;
+            }
+            if (typeof existingParsed.$schema === 'string') {
+              schemaId = existingParsed.$schema;
+            }
+          } catch {
+            // fallback to current schema version
           }
-        : f
-    );
+        }
+        return {
+          ...f,
+          content: serializeWoa3dAsset({
+            ...updatedAsset,
+            ...(schemaId ? { $schema: schemaId } : {}),
+            schemaVersion,
+          }),
+          updatedAt: now,
+        };
+      }
+      return f;
+    });
     persistProjectUpdate(
       {
         ...activeProject,

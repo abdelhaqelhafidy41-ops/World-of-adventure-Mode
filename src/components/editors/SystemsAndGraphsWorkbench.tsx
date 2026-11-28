@@ -157,117 +157,260 @@ function collectExpectedLocalizationEntries(
     ),
   };
 
+  const slugFor = (id: string, uid: string) => extractObjectPart(id) || uid;
+
   contents.items.forEach((item) => {
-    const slug = extractObjectPart(item.id);
-    map[`item.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      item.name,
-      item.translations?.name
-    );
-    map[`item.${modId}.${slug}.description`] = pickLocaleText(
+    const slug = slugFor(item.id, item.uid);
+    map[`item.${slug}.name`] = pickLocaleText(locale, item.name, item.translations?.name);
+    map[`item.${slug}.description`] = pickLocaleText(
       locale,
       item.description,
       item.translations?.description
     );
   });
   contents.weapons.forEach((weapon) => {
-    const slug = extractObjectPart(weapon.id);
-    map[`weapon.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      weapon.name,
-      weapon.translations?.name
-    );
-    map[`weapon.${modId}.${slug}.description`] = pickLocaleText(
+    const slug = slugFor(weapon.id, weapon.uid);
+    map[`weapon.${slug}.name`] = pickLocaleText(locale, weapon.name, weapon.translations?.name);
+    map[`weapon.${slug}.description`] = pickLocaleText(
       locale,
       weapon.description,
       weapon.translations?.description
     );
   });
   contents.armor.forEach((armor) => {
-    const slug = extractObjectPart(armor.id);
-    map[`armor.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      armor.name,
-      armor.translations?.name
-    );
-    map[`armor.${modId}.${slug}.description`] = pickLocaleText(
+    const slug = slugFor(armor.id, armor.uid);
+    map[`armor.${slug}.name`] = pickLocaleText(locale, armor.name, armor.translations?.name);
+    map[`armor.${slug}.description`] = pickLocaleText(
       locale,
       armor.description,
       armor.translations?.description
     );
   });
   contents.npcs.forEach((npc) => {
-    const slug = extractObjectPart(npc.id);
-    map[`npc.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      npc.name,
-      npc.translations?.name
-    );
-    map[`npc.${modId}.${slug}.description`] = pickLocaleText(
-      locale,
-      npc.description,
-      npc.translations?.description
-    );
+    const slug = slugFor(npc.id, npc.uid);
+    const nameVal = pickLocaleText(locale, npc.name, npc.translations?.name);
+    const descVal = pickLocaleText(locale, npc.description, npc.translations?.description);
+    map[`character.${slug}.name`] = nameVal;
+    map[`character.${slug}.description`] = descVal;
+    map[`npc.${slug}.name`] = nameVal;
+    map[`npc.${slug}.description`] = descVal;
+    npc.dialogue.forEach((dlg, idx) => {
+      map[`npc.${slug}.dialogue.${idx}`] = pickLocaleText(
+        locale,
+        dlg.text,
+        dlg.textTranslations
+      );
+    });
   });
   contents.monsters.forEach((monster) => {
-    const slug = extractObjectPart(monster.id);
-    map[`monster.${modId}.${slug}.name`] = pickLocaleText(
+    const slug = slugFor(monster.id, monster.uid);
+    map[`creature.${slug}.name`] = pickLocaleText(
       locale,
       monster.name,
       monster.translations?.name
     );
-    map[`monster.${modId}.${slug}.description`] = pickLocaleText(
+    map[`creature.${slug}.description`] = pickLocaleText(
       locale,
       monster.description,
       monster.translations?.description
     );
   });
-  contents.quests.forEach((quest) => {
-    const slug = extractObjectPart(quest.id);
-    map[`quest.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      quest.name,
-      quest.translations?.name
-    );
-    map[`quest.${modId}.${slug}.description`] = pickLocaleText(
-      locale,
-      quest.description,
-      quest.translations?.description
-    );
-  });
   contents.buildings.forEach((b) => {
-    const slug = extractObjectPart(b.id);
-    map[`building.${modId}.${slug}.name`] = pickLocaleText(
-      locale,
-      b.name,
-      b.translations?.name
-    );
-    map[`building.${modId}.${slug}.description`] = pickLocaleText(
+    const slug = slugFor(b.id, b.uid);
+    map[`building.${slug}.name`] = pickLocaleText(locale, b.name, b.translations?.name);
+    map[`building.${slug}.description`] = pickLocaleText(
       locale,
       b.description,
       b.translations?.description
     );
+    b.interactiveObjects.forEach((io, idx) => {
+      if (io.interactionPrompt?.trim()) {
+        map[`building.${slug}.interactive.${io.id || idx}.prompt`] = pickLocaleText(
+          locale,
+          io.interactionPrompt,
+          io.promptTranslations
+        );
+      }
+    });
   });
-  (contents.worldObjects ?? []).forEach((wo) => {
-    const slug = extractObjectPart(wo.id);
-    map[`world_object.${modId}.${slug}.name`] = pickLocaleText(
+  contents.quests.forEach((quest) => {
+    const slug = slugFor(quest.id, quest.uid);
+    map[`quest.${slug}.name`] = pickLocaleText(locale, quest.name, quest.translations?.name);
+    map[`quest.${slug}.description`] = pickLocaleText(
       locale,
-      wo.name,
-      wo.translations?.name
+      quest.description,
+      quest.translations?.description
     );
-    map[`world_object.${modId}.${slug}.prompt`] = pickLocaleText(
+    quest.objectives.forEach((obj, idx) => {
+      map[`quest.${slug}.objective.${idx}`] = pickLocaleText(
+        locale,
+        obj.summary,
+        obj.summaryTranslations
+      );
+    });
+    quest.dialogue.forEach((dlg) => {
+      map[`quest.${slug}.dialogue.${dlg.stage}`] = pickLocaleText(
+        locale,
+        dlg.text,
+        dlg.textTranslations
+      );
+    });
+  });
+  contents.recipes.forEach((r) => {
+    const slug = slugFor(r.id, r.uid);
+    map[`recipe.${slug}.name`] = pickLocaleText(locale, r.name, r.translations?.name);
+    map[`recipe.${slug}.description`] = pickLocaleText(
       locale,
-      wo.interactionPrompt,
-      wo.promptTranslations
+      r.description,
+      r.translations?.description
+    );
+  });
+  contents.spawns.forEach((s) => {
+    const slug = slugFor(s.id, s.uid);
+    map[`spawn.${slug}.name`] = pickLocaleText(locale, s.name, s.translations?.name);
+    map[`spawn.${slug}.description`] = pickLocaleText(
+      locale,
+      s.description,
+      s.translations?.description
     );
   });
   (contents.dialogues ?? []).forEach((dlg) => {
-    const slug = extractObjectPart(dlg.id);
-    map[`dialogue.${modId}.${slug}.title`] = pickLocaleText(
+    const slug = slugFor(dlg.id, dlg.uid);
+    map[`dialogue.${slug}.name`] = pickLocaleText(locale, dlg.name, dlg.translations?.name);
+    map[`dialogue.${slug}.description`] = pickLocaleText(
       locale,
-      dlg.name,
-      dlg.translations?.name
+      dlg.description,
+      dlg.translations?.description
     );
+    dlg.nodes.forEach((node) => {
+      map[`dialogue.${slug}.node.${node.id}.text`] = pickLocaleText(
+        locale,
+        node.text,
+        node.textTranslations
+      );
+      node.choices.forEach((choice, idx) => {
+        map[`dialogue.${slug}.node.${node.id}.choice.${idx}`] = pickLocaleText(
+          locale,
+          choice.label,
+          choice.labelTranslations
+        );
+      });
+    });
+  });
+  (contents.worldObjects ?? []).forEach((wo) => {
+    const slug = slugFor(wo.id, wo.uid);
+    map[`world_object.${slug}.name`] = pickLocaleText(locale, wo.name, wo.translations?.name);
+    map[`world_object.${slug}.description`] = pickLocaleText(
+      locale,
+      wo.description,
+      wo.translations?.description
+    );
+    if (wo.interactionPrompt?.trim()) {
+      map[`world_object.${slug}.prompt`] = pickLocaleText(
+        locale,
+        wo.interactionPrompt,
+        wo.promptTranslations
+      );
+    }
+  });
+  (contents.lootTables ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`loot_table.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`loot_table.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.animations ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`animation.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`animation.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.audioCues ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`audio.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`audio.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.materials ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`material.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`material.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.prefabs ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`prefab.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`prefab.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.aiBehaviors ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`ai_behavior.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`ai_behavior.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.worldMaps ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`world_map.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`world_map.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.proceduralRules ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`procedural_rule.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`procedural_rule.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.visualLogicGraphs ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`logic_graph.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`logic_graph.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+  });
+  (contents.events ?? []).forEach((e) => {
+    const slug = slugFor(e.id, e.uid);
+    map[`event.${slug}.name`] = pickLocaleText(locale, e.name, e.translations?.name);
+    map[`event.${slug}.description`] = pickLocaleText(
+      locale,
+      e.description,
+      e.translations?.description
+    );
+    e.actions.forEach((act, idx) => {
+      if (act.message?.trim()) {
+        map[`event.${slug}.action.${idx}.message`] = pickLocaleText(
+          locale,
+          act.message,
+          act.messageTranslations
+        );
+      }
+    });
   });
 
   return map;

@@ -271,18 +271,34 @@ async function collectRequiredWorkspaceAssetPaths(
   contents: ModContentDatabase
 ): Promise<Set<string>> {
   const refs = new Set<string>();
-  const addRef = (raw: string | undefined) => {
-    if (!raw) return;
+  const assetById = new Map(project.assets.map((a) => [a.id, a]));
+  const assetByPathLower = new Map<string, ModAsset>();
+  for (const a of project.assets) {
+    assetByPathLower.set(a.path.toLowerCase(), a);
+    assetByPathLower.set(mapAssetArchivePath(a.path).toLowerCase(), a);
+  }
+
+  const addRef = (raw: string | undefined | null) => {
+    if (!raw || typeof raw !== 'string') return;
     const trimmed = raw.trim().replace(/^\.\//, '');
     if (!trimmed || trimmed.startsWith('woa:')) return;
+    const byId = assetById.get(trimmed);
+    if (byId) {
+      refs.add(byId.path);
+      return;
+    }
+    const byMapped = assetByPathLower.get(trimmed.toLowerCase());
+    if (byMapped) {
+      refs.add(byMapped.path);
+    }
     refs.add(trimmed);
   };
 
   const scanValueForAssetRefs = (val: unknown, depth = 0) => {
-    if (depth > 12 || val === null || val === undefined) return;
+    if (depth > 14 || val === null || val === undefined) return;
     if (typeof val === 'string') {
       const trimmed = val.trim().replace(/^\.\//, '');
-      if (trimmed.startsWith('assets/')) {
+      if (trimmed.startsWith('assets/') || assetById.has(trimmed)) {
         addRef(trimmed);
       }
       return;
@@ -326,6 +342,8 @@ async function collectRequiredWorkspaceAssetPaths(
   });
   (contents.worldObjects ?? []).forEach((wo) => addRef(wo.model));
   (contents.prefabs ?? []).forEach((p) => {
+    if (p.sourceAssetId) addRef(p.sourceAssetId);
+    p.textures.forEach((tPath) => addRef(tPath));
     p.nodes.forEach((n) => {
       addRef(n.texturePath);
       addRef(n.modelPath);
@@ -370,24 +388,43 @@ async function collectRequiredWorkspaceAssetPaths(
     }
   }
 
-  // Expand GLTF external buffer / image URI dependencies
+  // Fixed-point expansion: referenced assets' sceneState textures/dependencies + GLTF external URIs
   const knownFilePaths = new Set(project.files.map((f) => f.path));
-  for (const asset of project.assets) {
-    if (
-      refs.has(asset.path) &&
-      asset.path.toLowerCase().endsWith('.gltf') &&
-      asset.blobKey
-    ) {
-      const rec = await getAssetBlobRecord(asset.blobKey);
-      if (rec) {
-        const baseDir = asset.path.split('/').slice(0, -1).join('/');
-        const gltfDeps = extractGltfAssetDependencies(
-          new TextDecoder().decode(rec.data),
-          baseDir,
-          knownFilePaths
-        );
-        gltfDeps.forEach((depPath) => addRef(depPath));
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    const beforeCount = refs.size;
+    for (const asset of project.assets) {
+      if (!refs.has(asset.path)) continue;
+      if (asset.dependencies) {
+        asset.dependencies.forEach((dep) => addRef(dep));
       }
+      if (asset.sceneState) {
+        Object.values(asset.sceneState.nodeSnapshots ?? {}).forEach((snap) => {
+          addRef(snap.materialOverride?.textureAssetId);
+          addRef(snap.materialOverride?.normalTextureAssetId);
+          addRef(snap.materialOverride?.aoTextureAssetId);
+        });
+        scanValueForAssetRefs(asset.sceneState);
+      }
+      if (asset.extensions) {
+        scanValueForAssetRefs(asset.extensions);
+      }
+      if (asset.path.toLowerCase().endsWith('.gltf') && asset.blobKey) {
+        const rec = await getAssetBlobRecord(asset.blobKey);
+        if (rec) {
+          const baseDir = asset.path.split('/').slice(0, -1).join('/');
+          const gltfDeps = extractGltfAssetDependencies(
+            new TextDecoder().decode(rec.data),
+            baseDir,
+            knownFilePaths
+          );
+          gltfDeps.forEach((depPath) => addRef(depPath));
+        }
+      }
+    }
+    if (refs.size > beforeCount) {
+      expanded = true;
     }
   }
 
@@ -1135,12 +1172,12 @@ async function runBuildPipeline(
           id: asset.id,
           name: asset.name,
           format: 'WOA3D',
-          preset: parsedWoa3d.preset,
+          preset: asset.preset ?? parsedWoa3d.preset,
           modCategory: asset.modCategory ?? parsedWoa3d.modCategory,
           pivotMode: asset.pivotMode ?? parsedWoa3d.pivotMode,
           collision: asset.collision ?? parsedWoa3d.collision,
-          transform: parsedWoa3d.transform,
-          material: parsedWoa3d.material,
+          transform: asset.transform ?? parsedWoa3d.transform,
+          material: asset.material ?? parsedWoa3d.material,
           sceneState: asset.sceneState ?? parsedWoa3d.sceneState,
           locked: asset.locked ?? parsedWoa3d.locked,
           hidden: asset.hidden ?? parsedWoa3d.hidden,
@@ -1591,8 +1628,8 @@ async function runBuildPipeline(
       seenArchivePaths.set(lower, entryPath);
     }
 
-    if (typeof payload === 'string' && entryPath.endsWith('.json')) {
-      const refMatches = payload.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s]+/g) ?? [];
+    if (typeof payload === 'string' && (entryPath.endsWith('.json') || entryPath.endsWith('.woa3d'))) {
+      const refMatches = payload.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s,}]+/g) ?? [];
       for (const refPath of refMatches) {
         const hasRef =
           zipEntries.has(refPath) ||
@@ -2540,7 +2577,7 @@ async function diagnoseWoamodPackageInternal(
         const text = await entry.async('string');
         const parsed = JSON.parse(text);
         scanJsonObjectForOsPaths(parsed, cleanPath, leakedOsPaths);
-        const refMatches = text.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s]+/g) ?? [];
+        const refMatches = text.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s,}]+/g) ?? [];
         for (const r of refMatches) {
           const normalizedRef = mapAssetArchivePath(r);
           if (!zipPathSet.has(r) && !zipPathSet.has(normalizedRef)) {
@@ -2670,7 +2707,13 @@ async function diagnoseWoamodPackageInternal(
         if (exp.customProperties) {
           const actualProps = match.customProperties as Record<string, unknown> | undefined;
           for (const [k, v] of Object.entries(exp.customProperties)) {
-            if (!actualProps || actualProps[k] !== v) {
+            const actualVal = actualProps ? actualProps[k] : undefined;
+            const sameVal =
+              actualVal === v ||
+              (actualProps !== undefined &&
+                k in actualProps &&
+                JSON.stringify(actualVal) === JSON.stringify(v));
+            if (!sameVal) {
               pkgErrors.push(
                 `Custom property "${k}" on ${label} "${exp.id}" was not preserved in exported archive.`
               );

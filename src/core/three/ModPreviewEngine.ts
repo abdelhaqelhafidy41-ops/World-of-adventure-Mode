@@ -333,6 +333,8 @@ export class ModPreviewEngine {
   private pointerDownButton = 0;
   private longPressTimer: number | null = null;
   private longPressFired = false;
+  private lastGizmoDragEndMs = 0;
+  private projectAssetsLookup: ModAsset[] = [];
 
   constructor(container: HTMLElement, callbacks: PreviewEngineCallbacks = {}) {
     this.container = container;
@@ -530,6 +532,7 @@ export class ModPreviewEngine {
         const wasCanceled = this.dragCanceled;
         this.dragCanceled = false;
         this.dragSnapshots = [];
+        this.lastGizmoDragEndMs = performance.now();
         if (!wasCanceled && this.activeGroup) {
           if (!this.selectedNodeId) {
             this.emitTransformUpdate();
@@ -712,10 +715,16 @@ export class ModPreviewEngine {
       this.longPressFired = false;
       return;
     }
-    if (e.pointerType === 'mouse' && e.button !== 0 && this.pointerDownButton !== 0) {
+    if (e.pointerType === 'mouse' && (e.button !== 0 || this.pointerDownButton !== 0)) {
       return;
     }
-    if (this.transformControls.dragging || !this.activeGroup) return;
+    if (
+      this.transformControls.dragging ||
+      performance.now() - this.lastGizmoDragEndMs < 150 ||
+      !this.activeGroup
+    ) {
+      return;
+    }
     const dist = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
@@ -1802,7 +1811,16 @@ export class ModPreviewEngine {
   public async applyMaterialConfigToPreview(
     config: MaterialConfigEntry,
     nodeId: string | null = null,
-    blobs?: { albedo?: Blob; normal?: Blob; ao?: Blob }
+    blobs?: { albedo?: Blob; normal?: Blob; ao?: Blob },
+    textureRefs?: {
+      albedoId?: string;
+      albedoBlobKey?: string;
+      albedoName?: string;
+      normalId?: string;
+      normalBlobKey?: string;
+      aoId?: string;
+      aoBlobKey?: string;
+    }
   ): Promise<boolean> {
     const loadBlobTex = async (
       blob: Blob,
@@ -1883,9 +1901,28 @@ export class ModPreviewEngine {
         mat = cloned;
       }
       const std = mat as THREE.MeshStandardMaterial;
-      if (albedoTex) std.map = albedoTex;
-      if (normalTex) std.normalMap = normalTex;
-      if (aoTex) std.aoMap = aoTex;
+      if (albedoTex) {
+        std.map = albedoTex;
+        child.userData.__textureAssetId = textureRefs?.albedoId ?? null;
+        child.userData.__textureBlobKey = textureRefs?.albedoBlobKey ?? null;
+        child.userData.__textureName = textureRefs?.albedoName ?? null;
+      }
+      if (normalTex) {
+        std.normalMap = normalTex;
+        child.userData.__normalTextureAssetId = textureRefs?.normalId ?? null;
+        child.userData.__normalTextureBlobKey = textureRefs?.normalBlobKey ?? null;
+      }
+      if (aoTex) {
+        std.aoMap = aoTex;
+        child.userData.__aoTextureAssetId = textureRefs?.aoId ?? null;
+        child.userData.__aoTextureBlobKey = textureRefs?.aoBlobKey ?? null;
+      }
+      if (config.uvTiling) {
+        child.userData.__uvTiling = { ...config.uvTiling };
+      }
+      if (config.uvOffset) {
+        child.userData.__uvOffset = { ...config.uvOffset };
+      }
       const syncUv = (tex: THREE.Texture | null | undefined) => {
         if (!tex) return;
         tex.wrapS = THREE.RepeatWrapping;
@@ -1961,7 +1998,14 @@ export class ModPreviewEngine {
       this.originalMaterials.set(child, fallback);
       if (this.materialMode === 'pbr') child.material = fallback;
       child.userData.__textureAssetId = null;
+      child.userData.__textureBlobKey = null;
       child.userData.__textureName = null;
+      child.userData.__normalTextureAssetId = null;
+      child.userData.__normalTextureBlobKey = null;
+      child.userData.__aoTextureAssetId = null;
+      child.userData.__aoTextureBlobKey = null;
+      child.userData.__uvTiling = undefined;
+      child.userData.__uvOffset = undefined;
       this.unlitMaterials.delete(child);
       changed = true;
     });
@@ -1976,7 +2020,8 @@ export class ModPreviewEngine {
     nodeId: string | null,
     blob: Blob,
     textureAssetId: string,
-    textureName: string
+    textureName: string,
+    textureBlobKey?: string | null
   ): Promise<boolean> {
     const target =
       (nodeId ? this.nodeById.get(nodeId) : null) ?? this.activeModelInner;
@@ -2031,6 +2076,7 @@ export class ModPreviewEngine {
         std.color?.setHex(0xffffff);
         std.needsUpdate = true;
         child.userData.__textureAssetId = textureAssetId;
+        child.userData.__textureBlobKey = textureBlobKey ?? null;
         child.userData.__textureName = textureName;
         this.unlitMaterials.delete(child);
         applied = true;
@@ -2083,6 +2129,7 @@ export class ModPreviewEngine {
         changed = true;
       }
       child.userData.__textureAssetId = null;
+      child.userData.__textureBlobKey = null;
       child.userData.__textureName = null;
       this.unlitMaterials.delete(child);
     });
@@ -2374,7 +2421,14 @@ export class ModPreviewEngine {
     this.requestRender();
   }
 
-  public async loadAsset(asset: ModAsset | null): Promise<void> {
+  public setAssetLookup(assets: ModAsset[]): void {
+    this.projectAssetsLookup = assets;
+  }
+
+  public async loadAsset(asset: ModAsset | null, projectAssets?: ModAsset[]): Promise<void> {
+    if (projectAssets) {
+      this.projectAssetsLookup = projectAssets;
+    }
     const seq = ++this.loadSequence;
 
     if (!asset || asset.type !== '3d-model') {
@@ -2728,6 +2782,19 @@ export class ModPreviewEngine {
         try {
           const parsed = loader.parse(op.objectJson);
           parsed.userData.__hierarchyId = op.newId;
+          parsed.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.castShadow = true;
+              child.receiveShadow = true;
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              mats.forEach((m) => {
+                if (m) this.ownedCustomMaterials.add(m);
+              });
+              if (child.material) {
+                this.originalMaterials.set(child, child.material);
+              }
+            }
+          });
           this.activeModelInner.add(parsed);
           this.nodeById.set(op.newId, parsed);
           this.baseNodeArchive.set(op.newId, parsed);
@@ -2815,6 +2882,52 @@ export class ModPreviewEngine {
     sortChildren(this.activeModelInner);
 
     // Re-apply material & texture overrides
+    const loadTextureByRef = async (
+      blobKey?: string | null,
+      assetId?: string | null,
+      colorSpace: THREE.ColorSpace = THREE.SRGBColorSpace,
+      uvTiling?: { x: number; y: number },
+      uvOffset?: { x: number; y: number }
+    ): Promise<{ tex: THREE.Texture; resolvedBlobKey: string } | null> => {
+      const matchedAsset = assetId
+        ? this.projectAssetsLookup.find((a) => a.id === assetId)
+        : undefined;
+      const lookupKeys = [
+        blobKey,
+        matchedAsset?.blobKey,
+        assetId,
+      ].filter((k): k is string => Boolean(k));
+      for (const candidateKey of lookupKeys) {
+        try {
+          const texRec = await getAssetBlobRecord(candidateKey);
+          if (!texRec || this.disposed) continue;
+          const url = URL.createObjectURL(
+            new Blob([texRec.data], { type: texRec.mimeType || matchedAsset?.mimeType || 'image/png' })
+          );
+          try {
+            const tex = await new THREE.TextureLoader().loadAsync(url);
+            tex.colorSpace = colorSpace;
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            if (uvTiling) {
+              tex.repeat.set(Math.max(0.1, uvTiling.x), Math.max(0.1, uvTiling.y));
+            }
+            if (uvOffset) {
+              tex.offset.set(uvOffset.x, uvOffset.y);
+            }
+            tex.needsUpdate = true;
+            this.ownedCustomTextures.add(tex);
+            return { tex, resolvedBlobKey: candidateKey };
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        } catch {
+          // try next key fallback
+        }
+      }
+      return null;
+    };
+
     for (const snap of snapshots) {
       if (!snap.materialOverride) continue;
       const obj = this.nodeById.get(snap.id);
@@ -2834,28 +2947,68 @@ export class ModPreviewEngine {
           mat.emissiveIntensity = ov.emissiveIntensity;
         }
         if (typeof ov.wireframe === 'boolean') mat.wireframe = ov.wireframe;
-        if (ov.textureAssetId) {
-          try {
-            const texRec = await getAssetBlobRecord(ov.textureAssetId);
-            if (texRec && !this.disposed) {
-              const url = URL.createObjectURL(new Blob([texRec.data]));
-              try {
-                const tex = await new THREE.TextureLoader().loadAsync(url);
-                tex.colorSpace = THREE.SRGBColorSpace;
-                tex.wrapS = THREE.RepeatWrapping;
-                tex.wrapT = THREE.RepeatWrapping;
-                this.ownedCustomTextures.add(tex);
-                mat.map = tex;
-                obj.userData.__textureAssetId = ov.textureAssetId;
-                obj.userData.__textureName = ov.textureName ?? null;
-              } finally {
-                URL.revokeObjectURL(url);
-              }
-            }
-          } catch {
-            // ignore missing optional texture
+        if (typeof ov.opacity === 'number') mat.opacity = ov.opacity;
+        if (typeof ov.transparent === 'boolean') mat.transparent = ov.transparent;
+        if (typeof ov.alphaTest === 'number') mat.alphaTest = ov.alphaTest;
+        if (typeof ov.doubleSided === 'boolean') {
+          mat.side = ov.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+        }
+        if (typeof ov.normalScale === 'number' && mat.normalScale) {
+          mat.normalScale.set(ov.normalScale, ov.normalScale);
+        }
+        if (typeof ov.aoMapIntensity === 'number' && 'aoMapIntensity' in mat) {
+          mat.aoMapIntensity = ov.aoMapIntensity;
+        }
+        if (ov.uvTiling) obj.userData.__uvTiling = { ...ov.uvTiling };
+        if (ov.uvOffset) obj.userData.__uvOffset = { ...ov.uvOffset };
+
+        if (ov.textureAssetId || ov.textureBlobKey) {
+          const loaded = await loadTextureByRef(
+            ov.textureBlobKey,
+            ov.textureAssetId,
+            THREE.SRGBColorSpace,
+            ov.uvTiling,
+            ov.uvOffset
+          );
+          if (loaded) {
+            mat.map = loaded.tex;
+            obj.userData.__textureAssetId = ov.textureAssetId ?? null;
+            obj.userData.__textureBlobKey = loaded.resolvedBlobKey;
+            obj.userData.__textureName = ov.textureName ?? null;
           }
         }
+        if (ov.normalTextureAssetId || ov.normalTextureBlobKey) {
+          const loaded = await loadTextureByRef(
+            ov.normalTextureBlobKey,
+            ov.normalTextureAssetId,
+            THREE.LinearSRGBColorSpace,
+            ov.uvTiling,
+            ov.uvOffset
+          );
+          if (loaded) {
+            mat.normalMap = loaded.tex;
+            obj.userData.__normalTextureAssetId = ov.normalTextureAssetId ?? null;
+            obj.userData.__normalTextureBlobKey = loaded.resolvedBlobKey;
+          }
+        }
+        if (ov.aoTextureAssetId || ov.aoTextureBlobKey) {
+          if (obj.geometry?.attributes?.uv && !obj.geometry.attributes.uv2) {
+            obj.geometry.setAttribute('uv2', obj.geometry.attributes.uv);
+          }
+          const loaded = await loadTextureByRef(
+            ov.aoTextureBlobKey,
+            ov.aoTextureAssetId,
+            THREE.LinearSRGBColorSpace,
+            ov.uvTiling,
+            ov.uvOffset
+          );
+          if (loaded) {
+            mat.aoMap = loaded.tex;
+            obj.userData.__aoTextureAssetId = ov.aoTextureAssetId ?? null;
+            obj.userData.__aoTextureBlobKey = loaded.resolvedBlobKey;
+          }
+        }
+
         mat.needsUpdate = true;
         this.originalMaterials.set(obj, mat);
         obj.material = mat;
@@ -2872,6 +3025,8 @@ export class ModPreviewEngine {
     const raw = this.originalMaterials.get(obj) ?? obj.material;
     const m = (Array.isArray(raw) ? raw[0] : raw) as THREE.MeshStandardMaterial | undefined;
     if (!m) return undefined;
+    const uvTiling = obj.userData.__uvTiling as { x: number; y: number } | undefined;
+    const uvOffset = obj.userData.__uvOffset as { x: number; y: number } | undefined;
     return {
       name: m.name || undefined,
       color: m.color ? `#${m.color.getHexString()}` : undefined,
@@ -2883,8 +3038,24 @@ export class ModPreviewEngine {
           ? roundNum(m.emissiveIntensity, 2)
           : undefined,
       wireframe: typeof m.wireframe === 'boolean' ? m.wireframe : undefined,
+      opacity: typeof m.opacity === 'number' && m.opacity < 1 ? roundNum(m.opacity, 2) : undefined,
+      transparent: m.transparent ? true : undefined,
+      alphaTest: typeof m.alphaTest === 'number' && m.alphaTest > 0 ? roundNum(m.alphaTest, 2) : undefined,
+      doubleSided: m.side === THREE.DoubleSide ? true : undefined,
+      normalScale: m.normalScale && m.normalScale.x !== 1 ? roundNum(m.normalScale.x, 2) : undefined,
+      aoMapIntensity:
+        typeof m.aoMapIntensity === 'number' && m.aoMapIntensity !== 1
+          ? roundNum(m.aoMapIntensity, 2)
+          : undefined,
       textureAssetId: (obj.userData.__textureAssetId as string | null | undefined) ?? null,
+      textureBlobKey: (obj.userData.__textureBlobKey as string | null | undefined) ?? null,
       textureName: (obj.userData.__textureName as string | null | undefined) ?? null,
+      normalTextureAssetId: (obj.userData.__normalTextureAssetId as string | null | undefined) ?? null,
+      normalTextureBlobKey: (obj.userData.__normalTextureBlobKey as string | null | undefined) ?? null,
+      aoTextureAssetId: (obj.userData.__aoTextureAssetId as string | null | undefined) ?? null,
+      aoTextureBlobKey: (obj.userData.__aoTextureBlobKey as string | null | undefined) ?? null,
+      ...(uvTiling ? { uvTiling: { ...uvTiling } } : {}),
+      ...(uvOffset ? { uvOffset: { ...uvOffset } } : {}),
     };
   }
 

@@ -540,8 +540,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     }, [showBounds, showPivot, showCollision, asset?.pivotMode, asset?.collision]);
 
     useEffect(() => {
-      void engineRef.current?.loadAsset(asset);
-    }, [asset]);
+      engineRef.current?.setAssetLookup(projectAssets);
+    }, [projectAssets]);
+
+    useEffect(() => {
+      void engineRef.current?.loadAsset(asset, projectAssets);
+    }, [asset, projectAssets]);
 
     useEffect(() => {
       engineRef.current?.selectNodes(
@@ -880,7 +884,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         nodeId,
         blob,
         texAsset.id,
-        texAsset.name
+        texAsset.name,
+        texAsset.blobKey
       );
       if (ok) {
         onLog('success', '3D Editor', t('ctx3d.logTextureApplied', { name: texAsset.name }));
@@ -977,6 +982,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const hasMod = e.ctrlKey || e.metaKey;
 
         if (hasMod && !e.altKey) {
+          if (key === 'a') {
+            e.preventDefault();
+            const allIds = engineRef.current?.selectAllNodes() ?? [];
+            dispatchSelection(allIds, allIds[0] ?? null, allIds.length === 0);
+            return;
+          }
           if (key === 'd') {
             e.preventDefault();
             handleDuplicateSelection(effectiveSelectedIds);
@@ -1833,6 +1844,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const prefab = createPrefabFromAsset(modId || 'mod', asset, {
               selectedNodeIds: isRoot ? [] : targetIds,
               hierarchy,
+              projectAssets,
             });
             onUpdateContents(
               {
@@ -2059,6 +2071,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       onUndo,
       onUpdateAsset,
       onUpdateContents,
+      projectAssets,
       redoShortcut,
       t,
       textureAssets.length,
@@ -2099,7 +2112,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         <input
           ref={replaceInputRef}
           type="file"
-          accept=".glb,.gltf,.obj"
+          accept=".glb,.gltf,.obj,.woa3d"
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -2505,6 +2518,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         {/* Dialogs & Popovers (Respect RTL/LTR cleanly via document dir) */}
         {activeModal && (
           <div
+            role="dialog"
+            aria-modal="true"
             className="fixed inset-0 z-[80] bg-black/55 flex items-center justify-center p-4"
             onClick={() => setActiveModal(null)}
           >
@@ -2956,29 +2971,45 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                           key={mc.uid}
                           type="button"
                           onClick={async () => {
-                            const loadTexBlob = async (refPath?: string) => {
-                              if (!refPath) return undefined;
+                            const resolveTex = async (refPath?: string) => {
+                              if (!refPath) return { blob: undefined as Blob | undefined, match: undefined as ModAsset | undefined };
                               const match = projectAssets.find(
                                 (a) =>
                                   a.type === 'texture' &&
                                   (a.path === refPath || a.id === refPath)
                               );
-                              if (!match?.blobKey) return undefined;
+                              if (!match?.blobKey) return { blob: undefined, match };
                               const rec = await getAssetBlobRecord(match.blobKey);
-                              if (!rec) return undefined;
-                              return new Blob([rec.data], {
-                                type: rec.mimeType || match.mimeType || 'image/png',
-                              });
+                              if (!rec) return { blob: undefined, match };
+                              return {
+                                match,
+                                blob: new Blob([rec.data], {
+                                  type: rec.mimeType || match.mimeType || 'image/png',
+                                }),
+                              };
                             };
-                            const [albedo, normal, ao] = await Promise.all([
-                              loadTexBlob(mc.albedoTexture),
-                              loadTexBlob(mc.normalTexture),
-                              loadTexBlob(mc.aoTexture),
+                            const [albedoRes, normalRes, aoRes] = await Promise.all([
+                              resolveTex(mc.albedoTexture),
+                              resolveTex(mc.normalTexture),
+                              resolveTex(mc.aoTexture),
                             ]);
                             await engineRef.current?.applyMaterialConfigToPreview(
                               mc,
                               activeModal.nodeId,
-                              { albedo, normal, ao }
+                              {
+                                albedo: albedoRes.blob,
+                                normal: normalRes.blob,
+                                ao: aoRes.blob,
+                              },
+                              {
+                                albedoId: albedoRes.match?.id,
+                                albedoBlobKey: albedoRes.match?.blobKey,
+                                albedoName: albedoRes.match?.name,
+                                normalId: normalRes.match?.id,
+                                normalBlobKey: normalRes.match?.blobKey,
+                                aoId: aoRes.match?.id,
+                                aoBlobKey: aoRes.match?.blobKey,
+                              }
                             );
                             onLog(
                               'info',

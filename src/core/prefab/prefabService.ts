@@ -29,6 +29,7 @@ export function createPrefabFromAsset(
     category?: PrefabCategory;
     selectedNodeIds?: string[];
     hierarchy?: SceneHierarchyNode[];
+    projectAssets?: ModAsset[];
     materials?: string[];
     textures?: string[];
     animations?: string[];
@@ -42,6 +43,16 @@ export function createPrefabFromAsset(
       ? new Set(opts.selectedNodeIds)
       : null;
 
+  const assetById = new Map((opts?.projectAssets ?? []).map((a) => [a.id, a]));
+  const resolveAssetRef = (ref?: string | null): string | undefined => {
+    if (!ref) return undefined;
+    const trimmed = ref.trim();
+    if (!trimmed) return undefined;
+    const matched = assetById.get(trimmed);
+    if (matched) return matched.path;
+    return trimmed.startsWith('assets/') ? trimmed : undefined;
+  };
+
   const nodes: PrefabNodeItem[] = [];
   const snapshots = asset.sceneState?.nodeSnapshots ?? {};
 
@@ -50,13 +61,14 @@ export function createPrefabFromAsset(
       const include = !selectedSet || selectedSet.has(node.id);
       if (include) {
         const snap = snapshots[node.id];
+        const resolvedTexPath = resolveAssetRef(snap?.materialOverride?.textureAssetId);
         nodes.push({
           id: node.id,
           name: node.name,
           parentId: selectedSet && parentId && !selectedSet.has(parentId) ? null : parentId,
           type: node.type,
           modelPath: asset.path,
-          texturePath: snap?.materialOverride?.textureAssetId || undefined,
+          texturePath: resolvedTexPath,
           transform: snap?.transform
             ? {
                 position: { ...snap.transform.position },
@@ -114,7 +126,9 @@ export function createPrefabFromAsset(
 
   const textures = Array.from(
     new Set([
-      ...(opts?.textures ?? []),
+      ...(opts?.textures ?? [])
+        .map((tRef) => resolveAssetRef(tRef) ?? (tRef.startsWith('assets/') ? tRef : undefined))
+        .filter((x): x is string => Boolean(x)),
       ...nodes.map((n) => n.texturePath).filter((x): x is string => Boolean(x)),
     ])
   );
@@ -132,7 +146,7 @@ export function createPrefabFromAsset(
     textures,
     animations: [...(opts?.animations ?? [])],
     references: {
-      assetPaths: [asset.path, ...textures],
+      assetPaths: Array.from(new Set([asset.path, ...textures])),
       contentIds: [],
     },
     instanceCount: 0,

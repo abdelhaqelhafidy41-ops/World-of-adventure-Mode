@@ -1635,8 +1635,15 @@ export async function validateModProject(
       return;
     }
 
-    const matchedAsset = assetByPath.get(trimmed);
-    const hasFile = filePathSet.has(trimmed);
+    const audioAltPath = trimmed.startsWith('assets/sounds/')
+      ? trimmed.replace(/^assets\/sounds\//, 'assets/audio/')
+      : trimmed.startsWith('assets/audio/')
+        ? trimmed.replace(/^assets\/audio\//, 'assets/sounds/')
+        : null;
+    const matchedAsset =
+      assetByPath.get(trimmed) ?? (audioAltPath ? assetByPath.get(audioAltPath) : undefined);
+    const hasFile =
+      filePathSet.has(trimmed) || (audioAltPath !== null && filePathSet.has(audioAltPath));
 
     if (!matchedAsset && !hasFile) {
       const code = expectedType === 'texture' ? 'MISSING_TEXTURE' : 'BROKEN_ASSET_REFERENCE';
@@ -2492,13 +2499,23 @@ export async function validateModProject(
       }
     });
     prefab.references.assetPaths.forEach((ap, idx) => {
-      if (ap.trim()) {
+      const trimmedAp = ap.trim();
+      if (trimmedAp) {
+        const lowerAp = trimmedAp.toLowerCase();
+        const inferredType: '3d-model' | 'texture' | 'audio' =
+          /\.(png|jpe?g|webp|tga)$/i.test(lowerAp) || lowerAp.startsWith('assets/textures/')
+            ? 'texture'
+            : /\.(wav|ogg|mp3)$/i.test(lowerAp) ||
+                lowerAp.startsWith('assets/audio/') ||
+                lowerAp.startsWith('assets/sounds/')
+              ? 'audio'
+              : '3d-model';
         checkAssetRef(
           SDK_CONFIG_FILE_PATHS.prefab,
           label,
           `references.assetPaths[${idx}]`,
           ap,
-          '3d-model',
+          inferredType,
           ref
         );
       }

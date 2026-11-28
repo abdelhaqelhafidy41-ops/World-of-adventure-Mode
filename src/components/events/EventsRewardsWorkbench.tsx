@@ -43,6 +43,7 @@ import {
   EventEditorStage,
   EventFlowVisualizer,
 } from '@/src/components/events/EventFlowVisualizer';
+import { CustomPropertiesEditor } from '@/src/components/content/ContentFieldControls';
 import { useI18n } from '@/src/i18n';
 import {
   EventActionType,
@@ -2416,6 +2417,20 @@ export const EventsRewardsWorkbench: React.FC<EventsRewardsWorkbenchProps> = ({
                 />
                 <span>{t('events.field.persistentState')}</span>
               </label>
+            </section>
+
+            {/* Section 6: Custom Properties */}
+            <section className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121823] p-4">
+              <CustomPropertiesEditor
+                value={activeEvent.customProperties}
+                issues={activeIssues}
+                onChange={(customProperties) =>
+                  updateActiveEvent((ev) => ({
+                    ...ev,
+                    customProperties,
+                  }))
+                }
+              />
             </section>
           </div>
         )}

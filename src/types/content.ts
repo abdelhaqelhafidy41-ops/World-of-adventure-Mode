@@ -104,6 +104,9 @@ export interface MonsterSpawnRules {
   minAltitude: number;
 }
 
+export type CustomPropertyValue = string | number | boolean;
+export type CustomPropertiesMap = Record<string, CustomPropertyValue>;
+
 export interface WoAContentBase {
   uid: string;
   id: string; // standardized "modId:objectId"
@@ -113,6 +116,8 @@ export interface WoAContentBase {
     name?: LocalizedTextMap;
     description?: LocalizedTextMap;
   };
+  customProperties?: CustomPropertiesMap;
+  extensions?: Record<string, unknown>;
   updatedAt: string;
 }
 
@@ -166,6 +171,7 @@ export interface SpawnLocationConditions {
   minPlayerDistance?: number;
   maxPlayerDistance?: number;
   preventDuplicateOnChunkReload: boolean;
+  extensions?: Record<string, unknown>;
 }
 
 export interface ContentSpawnLocation {
@@ -178,6 +184,7 @@ export interface ContentSpawnLocation {
   scale: SpawnVec3;
   area?: SpawnLocationArea;
   conditions: SpawnLocationConditions;
+  extensions?: Record<string, unknown>;
 }
 
 export interface ContentSpawnBehavior {
@@ -202,6 +209,7 @@ export interface ContentSpawnConfig {
   referenceObjectId?: string;
   behavior?: ContentSpawnBehavior;
   locations: ContentSpawnLocation[];
+  extensions?: Record<string, unknown>;
 }
 
 export interface ItemDefinition extends WoAContentBase {

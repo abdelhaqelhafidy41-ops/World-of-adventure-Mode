@@ -13,6 +13,8 @@ import {
   parseSchemaVersionNumber,
 } from '@/src/core/api/woaModApiSpec';
 import {
+  computeSha256Hex,
+  extractGltfAssetDependencies,
   getAssetFormatSpec,
   getExpectedAssetCategoryForPath,
   inspect3DBuffer,
@@ -23,11 +25,13 @@ import {
   serializeWoa3dAsset,
 } from '@/src/core/assets/assetPipeline';
 import {
+  CONTENT_FILE_PATHS,
   EXTENDED_CONFIG_FILE_PATHS,
   SDK_CONFIG_FILE_PATHS,
   buildStandardRegistryJson,
   collectCompiledWorldSpawnRules,
   extractObjectPart,
+  isUnsafeOsPathOrFileUrl,
   normalizeContentSpawnConfig,
   resolveProjectContents,
   serializeContentEntryForExport,
@@ -69,6 +73,7 @@ import {
   safeJsonParse,
   sanitizeManifestEntryPoint,
   sanitizeSafeModId,
+  stripPrototypePollution,
   validateZipArchiveLimits,
 } from '@/src/core/security/importGuard';
 import { getPlatformAdapter, type SaveExportResult } from '@/src/platform';
@@ -87,6 +92,10 @@ import {
   PrunedBuildFile,
   SpawnLocationConditions,
   TargetPlatform,
+  WoamodAssetManifestEntry,
+  WoamodAssetManifestFile,
+  WoamodPackageContentCounts,
+  WoamodPackageDiagnostics,
   WoamodSpawnArchiveDiagnostics,
   WoamodSpawnDiagnosticRule,
 } from '@/src/types/mod';
@@ -94,14 +103,17 @@ import {
 export class ExportBlockedError extends Error {
   report: BuildReport;
   constructor(report: BuildReport) {
-    const spawnVerificationFailure = report.diagnostics?.find(
-      (d) => d.level === 'error' && d.code === 'EXPORT_SPAWN_VERIFICATION_FAILED'
+    const verificationFailure = report.diagnostics?.find(
+      (d) =>
+        d.level === 'error' &&
+        (d.code === 'EXPORT_SPAWN_VERIFICATION_FAILED' ||
+          d.code === 'EXPORT_PACKAGE_VERIFICATION_FAILED')
     );
     const errorCount = report.validationReport?.errorCount ?? 0;
     super(
       errorCount > 0
         ? t('builder.errBlocked', { errors: errorCount })
-        : spawnVerificationFailure?.message ?? t('builder.errBlocked', { errors: 1 })
+        : verificationFailure?.message ?? t('builder.errBlocked', { errors: 1 })
     );
     this.name = 'ExportBlockedError';
     this.report = report;
@@ -261,9 +273,31 @@ async function collectRequiredWorkspaceAssetPaths(
   const refs = new Set<string>();
   const addRef = (raw: string | undefined) => {
     if (!raw) return;
-    const trimmed = raw.trim();
+    const trimmed = raw.trim().replace(/^\.\//, '');
     if (!trimmed || trimmed.startsWith('woa:')) return;
     refs.add(trimmed);
+  };
+
+  const scanValueForAssetRefs = (val: unknown, depth = 0) => {
+    if (depth > 12 || val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      const trimmed = val.trim().replace(/^\.\//, '');
+      if (trimmed.startsWith('assets/')) {
+        addRef(trimmed);
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        scanValueForAssetRefs(item, depth + 1);
+      }
+      return;
+    }
+    if (typeof val === 'object') {
+      for (const child of Object.values(val as Record<string, unknown>)) {
+        scanValueForAssetRefs(child, depth + 1);
+      }
+    }
   };
 
   contents.items.forEach((item) => addRef(item.icon));
@@ -292,13 +326,19 @@ async function collectRequiredWorkspaceAssetPaths(
   });
   (contents.worldObjects ?? []).forEach((wo) => addRef(wo.model));
   (contents.prefabs ?? []).forEach((p) => {
-    p.nodes.forEach((n) => addRef(n.texturePath));
+    p.nodes.forEach((n) => {
+      addRef(n.texturePath);
+      addRef(n.modelPath);
+    });
     p.references.assetPaths.forEach((ap) => addRef(ap));
   });
+  // Generic deep scan catches customProperties, extensions, events, scenes, and any future fields
+  scanValueForAssetRefs(contents);
   if (project.manifest.hubMetadata?.iconAssetPath) {
     addRef(project.manifest.hubMetadata.iconAssetPath);
   }
   (project.manifest.hubMetadata?.screenshotAssetPaths ?? []).forEach((sp) => addRef(sp));
+  scanValueForAssetRefs(project.manifest.extensions);
 
   // Collect asset references declared in data/registry.json (e.g. scaffolded modelAsset entries)
   const registryNode = project.files.find((f) => f.path === 'data/registry.json');
@@ -331,6 +371,7 @@ async function collectRequiredWorkspaceAssetPaths(
   }
 
   // Expand GLTF external buffer / image URI dependencies
+  const knownFilePaths = new Set(project.files.map((f) => f.path));
   for (const asset of project.assets) {
     if (
       refs.has(asset.path) &&
@@ -339,31 +380,13 @@ async function collectRequiredWorkspaceAssetPaths(
     ) {
       const rec = await getAssetBlobRecord(asset.blobKey);
       if (rec) {
-        try {
-          const parsed = JSON.parse(new TextDecoder().decode(rec.data)) as {
-            buffers?: { uri?: string }[];
-            images?: { uri?: string }[];
-          };
-          const baseDir = asset.path.split('/').slice(0, -1).join('/');
-          for (const buf of parsed.buffers ?? []) {
-            if (buf.uri && !buf.uri.startsWith('data:')) {
-              addRef(normalizeRelativeRef(baseDir, buf.uri));
-            }
-          }
-          for (const img of parsed.images ?? []) {
-            if (img.uri && !img.uri.startsWith('data:')) {
-              const direct = normalizeRelativeRef(baseDir, img.uri);
-              const fallback = `assets/textures/${img.uri.split('/').pop()}`;
-              if (project.files.some((f) => f.path === direct)) {
-                addRef(direct);
-              } else if (project.files.some((f) => f.path === fallback)) {
-                addRef(fallback);
-              }
-            }
-          }
-        } catch {
-          // validation already flags corrupt GLTF
-        }
+        const baseDir = asset.path.split('/').slice(0, -1).join('/');
+        const gltfDeps = extractGltfAssetDependencies(
+          new TextDecoder().decode(rec.data),
+          baseDir,
+          knownFilePaths
+        );
+        gltfDeps.forEach((depPath) => addRef(depPath));
       }
     }
   }
@@ -437,6 +460,11 @@ function buildLocalizationJson(
     const k = slug(e.id, e.uid);
     strings[`building.${k}.name`] = e.name;
     strings[`building.${k}.description`] = e.description;
+    e.interactiveObjects.forEach((io, idx) => {
+      if (io.interactionPrompt?.trim()) {
+        strings[`building.${k}.interactive.${io.id || idx}.prompt`] = io.interactionPrompt;
+      }
+    });
   });
   contents.quests.forEach((e) => {
     const k = slug(e.id, e.uid);
@@ -458,6 +486,70 @@ function buildLocalizationJson(
     const k = slug(e.id, e.uid);
     strings[`spawn.${k}.name`] = e.name;
     strings[`spawn.${k}.description`] = e.description;
+  });
+  (contents.dialogues ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`dialogue.${k}.name`] = e.name;
+    strings[`dialogue.${k}.description`] = e.description;
+    e.nodes.forEach((node) => {
+      strings[`dialogue.${k}.node.${node.id}.text`] = node.text;
+      node.choices.forEach((choice, idx) => {
+        strings[`dialogue.${k}.node.${node.id}.choice.${idx}`] = choice.label;
+      });
+    });
+  });
+  (contents.worldObjects ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`world_object.${k}.name`] = e.name;
+    strings[`world_object.${k}.description`] = e.description;
+    if (e.interactionPrompt?.trim()) {
+      strings[`world_object.${k}.prompt`] = e.interactionPrompt;
+    }
+  });
+  (contents.lootTables ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`loot_table.${k}.name`] = e.name;
+    strings[`loot_table.${k}.description`] = e.description;
+  });
+  (contents.animations ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`animation.${k}.name`] = e.name;
+    strings[`animation.${k}.description`] = e.description;
+  });
+  (contents.audioCues ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`audio.${k}.name`] = e.name;
+    strings[`audio.${k}.description`] = e.description;
+  });
+  (contents.materials ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`material.${k}.name`] = e.name;
+    strings[`material.${k}.description`] = e.description;
+  });
+  (contents.prefabs ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`prefab.${k}.name`] = e.name;
+    strings[`prefab.${k}.description`] = e.description;
+  });
+  (contents.aiBehaviors ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`ai_behavior.${k}.name`] = e.name;
+    strings[`ai_behavior.${k}.description`] = e.description;
+  });
+  (contents.worldMaps ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`world_map.${k}.name`] = e.name;
+    strings[`world_map.${k}.description`] = e.description;
+  });
+  (contents.proceduralRules ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`procedural_rule.${k}.name`] = e.name;
+    strings[`procedural_rule.${k}.description`] = e.description;
+  });
+  (contents.visualLogicGraphs ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    strings[`logic_graph.${k}.name`] = e.name;
+    strings[`logic_graph.${k}.description`] = e.description;
   });
   (contents.events ?? []).forEach((e) => {
     const k = slug(e.id, e.uid);
@@ -597,6 +689,51 @@ function buildArabicLocalizationJson(
     put(`world_object.${k}.description`, e.translations?.description?.ar);
     put(`world_object.${k}.prompt`, e.promptTranslations?.ar);
   });
+  (contents.lootTables ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`loot_table.${k}.name`, e.translations?.name?.ar);
+    put(`loot_table.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.animations ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`animation.${k}.name`, e.translations?.name?.ar);
+    put(`animation.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.audioCues ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`audio.${k}.name`, e.translations?.name?.ar);
+    put(`audio.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.materials ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`material.${k}.name`, e.translations?.name?.ar);
+    put(`material.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.prefabs ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`prefab.${k}.name`, e.translations?.name?.ar);
+    put(`prefab.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.aiBehaviors ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`ai_behavior.${k}.name`, e.translations?.name?.ar);
+    put(`ai_behavior.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.worldMaps ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`world_map.${k}.name`, e.translations?.name?.ar);
+    put(`world_map.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.proceduralRules ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`procedural_rule.${k}.name`, e.translations?.name?.ar);
+    put(`procedural_rule.${k}.description`, e.translations?.description?.ar);
+  });
+  (contents.visualLogicGraphs ?? []).forEach((e) => {
+    const k = slug(e.id, e.uid);
+    put(`logic_graph.${k}.name`, e.translations?.name?.ar);
+    put(`logic_graph.${k}.description`, e.translations?.description?.ar);
+  });
   (contents.events ?? []).forEach((e) => {
     const k = slug(e.id, e.uid);
     put(`event.${k}.name`, e.translations?.name?.ar);
@@ -687,8 +824,14 @@ function buildRuntimeModJson(
         }
       : undefined;
 
+  const safeExt =
+    manifest.extensions && typeof manifest.extensions === 'object' && !Array.isArray(manifest.extensions)
+      ? (stripPrototypePollution(manifest.extensions) as Record<string, unknown>)
+      : undefined;
+
   return JSON.stringify(
     {
+      ...(safeExt ?? {}),
       $schema: 'woa.mod.v1',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       packageFormatVersion: compatibility.packageFormatVersion,
@@ -707,6 +850,8 @@ function buildRuntimeModJson(
       minGameVersion: compatibility.minGameVersion,
       ...(compatibility.maxGameVersion ? { maxGameVersion: compatibility.maxGameVersion } : {}),
       categories: manifest.categories,
+      ...(manifest.templateId ? { templateId: manifest.templateId } : {}),
+      ...(manifest.changelog?.length ? { changelog: manifest.changelog } : {}),
       targetPlatforms: manifest.targetPlatforms,
       buildTarget: targetPlatform,
       dependencies: manifest.dependencies ?? [],
@@ -725,12 +870,14 @@ function buildRuntimeModJson(
         localization: 'localization',
       },
       registries: {
+        assets: 'data/assets.json',
         items: 'data/items.json',
         weapons: 'data/weapons.json',
         armor: 'data/armor.json',
         characters: 'data/characters.json',
         creatures: 'data/creatures.json',
         npcs: 'data/npcs.json',
+        monsters: CONTENT_FILE_PATHS.monster,
         buildings: 'data/buildings.json',
         quests: 'data/quests.json',
         recipes: 'data/recipes.json',
@@ -752,6 +899,7 @@ function buildRuntimeModJson(
       },
       ...(manifest.hubMetadata ? { hubMetadata: manifest.hubMetadata } : {}),
       ...(manifest.stripDevDebugOnExport === false ? { devMode: true } : {}),
+      ...(safeExt && Object.keys(safeExt).length > 0 ? { extensions: safeExt } : {}),
       localization: localizationFiles,
       stats: {
         assetCount: counts.assets,
@@ -897,8 +1045,11 @@ async function runBuildPipeline(
   const assetByPath = new Map(project.assets.map((a) => [a.path, a]));
   const zipEntries = new Map<string, string | ArrayBuffer>();
 
-  // Gather supported, referenced assets
+  // Gather supported, referenced assets and emit authoritative data/assets.json entries
   const collectedAssetArchivePaths = new Set<string>();
+  const assetManifestEntries: WoamodAssetManifestEntry[] = [];
+  const knownArchiveOrWorkspacePaths = new Set(project.files.map((f) => mapAssetArchivePath(f.path)));
+
   for (const asset of project.assets) {
     if (!isSupportedAssetPath(asset.path)) {
       prunedFiles.push({ path: asset.path, reason: 'unsupported-format' });
@@ -912,11 +1063,59 @@ async function runBuildPipeline(
 
     const archivePath = mapAssetArchivePath(asset.path);
     collectedAssetArchivePaths.add(archivePath);
+    const spec = getAssetFormatSpec(asset.path);
+    const mimeType = asset.mimeType || spec?.defaultMime || 'application/octet-stream';
 
     if (asset.blobKey) {
       const record = await getAssetBlobRecord(asset.blobKey);
       if (record) {
-        zipEntries.set(archivePath, record.data);
+        let payload: ArrayBuffer | string = record.data;
+        let dependencies = asset.dependencies ? [...asset.dependencies.map(mapAssetArchivePath)] : undefined;
+        if (asset.path.toLowerCase().endsWith('.gltf')) {
+          const text = rewriteAudioRefsToSounds(new TextDecoder().decode(record.data));
+          const baseDir = archivePath.split('/').slice(0, -1).join('/');
+          dependencies = extractGltfAssetDependencies(text, baseDir, knownArchiveOrWorkspacePaths);
+          payload = text;
+        }
+        const payloadBytes =
+          typeof payload === 'string'
+            ? new TextEncoder().encode(payload)
+            : new Uint8Array(payload);
+        const hash = await computeSha256Hex(payloadBytes);
+        zipEntries.set(archivePath, payload);
+        assetManifestEntries.push({
+          id: asset.id,
+          name: asset.name,
+          type: asset.type,
+          ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+          ...(asset.preset ? { preset: asset.preset } : {}),
+          path: archivePath,
+          originalPath: asset.path,
+          ...(asset.originalFileName ? { originalFileName: asset.originalFileName } : {}),
+          format: asset.format,
+          mimeType,
+          hash,
+          sizeBytes: payloadBytes.byteLength,
+          ...(asset.isImported !== undefined ? { isImported: asset.isImported } : {}),
+          ...(dependencies && dependencies.length > 0 ? { dependencies } : {}),
+          ...(asset.dimensions ? { dimensions: asset.dimensions } : {}),
+          ...(asset.resolution ? { resolution: asset.resolution } : {}),
+          ...(asset.durationSeconds !== undefined ? { durationSeconds: asset.durationSeconds } : {}),
+          ...(asset.triangleEstimate !== undefined ? { triangleEstimate: asset.triangleEstimate } : {}),
+          ...(asset.pivotMode ? { pivotMode: asset.pivotMode } : {}),
+          ...(asset.collision ? { collision: asset.collision } : {}),
+          ...(asset.transform ? { transform: asset.transform } : {}),
+          ...(asset.material ? { material: asset.material } : {}),
+          ...(asset.extractedMaterials ? { extractedMaterials: asset.extractedMaterials } : {}),
+          ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
+          ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
+          ...(asset.hidden !== undefined ? { hidden: asset.hidden } : {}),
+          ...(asset.collection ? { collection: asset.collection } : {}),
+          ...(asset.metadata ? { metadata: asset.metadata } : {}),
+          ...(asset.extensions ? { extensions: asset.extensions } : {}),
+          createdAt: asset.createdAt,
+          ...(asset.updatedAt ? { updatedAt: asset.updatedAt } : {}),
+        });
         continue;
       }
     }
@@ -933,6 +1132,8 @@ async function runBuildPipeline(
             parsedWoa3d.$schema ??
             (resolvedSchemaVersion === 1 ? 'woa.asset3d.v1' : 'woa.asset3d.v2'),
           schemaVersion: resolvedSchemaVersion,
+          id: asset.id,
+          name: asset.name,
           format: 'WOA3D',
           preset: parsedWoa3d.preset,
           modCategory: asset.modCategory ?? parsedWoa3d.modCategory,
@@ -940,6 +1141,12 @@ async function runBuildPipeline(
           collision: asset.collision ?? parsedWoa3d.collision,
           transform: parsedWoa3d.transform,
           material: parsedWoa3d.material,
+          sceneState: asset.sceneState ?? parsedWoa3d.sceneState,
+          locked: asset.locked ?? parsedWoa3d.locked,
+          hidden: asset.hidden ?? parsedWoa3d.hidden,
+          collection: asset.collection ?? parsedWoa3d.collection,
+          metadata: asset.metadata ?? parsedWoa3d.metadata,
+          extensions: asset.extensions ?? parsedWoa3d.extensions,
         });
       } catch {
         rawContent = serializeWoa3dAsset({
@@ -948,10 +1155,49 @@ async function runBuildPipeline(
         });
       }
     }
-    zipEntries.set(archivePath, rewriteAudioRefsToSounds(rawContent));
+    const rewrittenContent = rewriteAudioRefsToSounds(rawContent);
+    const contentBytes = new TextEncoder().encode(rewrittenContent);
+    const hash = await computeSha256Hex(contentBytes);
+    zipEntries.set(archivePath, rewrittenContent);
+    assetManifestEntries.push({
+      id: asset.id,
+      name: asset.name,
+      type: asset.type,
+      ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+      ...(asset.preset ? { preset: asset.preset } : {}),
+      path: archivePath,
+      originalPath: asset.path,
+      ...(asset.originalFileName ? { originalFileName: asset.originalFileName } : {}),
+      format: asset.format,
+      mimeType,
+      hash,
+      sizeBytes: contentBytes.byteLength,
+      ...(asset.isImported !== undefined ? { isImported: asset.isImported } : {}),
+      ...(asset.dependencies?.length
+        ? { dependencies: asset.dependencies.map(mapAssetArchivePath) }
+        : {}),
+      ...(asset.dimensions ? { dimensions: asset.dimensions } : {}),
+      ...(asset.resolution ? { resolution: asset.resolution } : {}),
+      ...(asset.durationSeconds !== undefined ? { durationSeconds: asset.durationSeconds } : {}),
+      ...(asset.triangleEstimate !== undefined ? { triangleEstimate: asset.triangleEstimate } : {}),
+      ...(asset.pivotMode ? { pivotMode: asset.pivotMode } : {}),
+      ...(asset.collision ? { collision: asset.collision } : {}),
+      ...(asset.transform ? { transform: asset.transform } : {}),
+      ...(asset.material ? { material: asset.material } : {}),
+      ...(asset.extractedMaterials ? { extractedMaterials: asset.extractedMaterials } : {}),
+      ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
+      ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
+      ...(asset.hidden !== undefined ? { hidden: asset.hidden } : {}),
+      ...(asset.collection ? { collection: asset.collection } : {}),
+      ...(asset.metadata ? { metadata: asset.metadata } : {}),
+      ...(asset.extensions ? { extensions: asset.extensions } : {}),
+      createdAt: asset.createdAt,
+      ...(asset.updatedAt ? { updatedAt: asset.updatedAt } : {}),
+    });
   }
 
   const standardDataFiles = new Set([
+    'data/assets.json',
     'data/items.json',
     'data/weapons.json',
     'data/armor.json',
@@ -1013,9 +1259,24 @@ async function runBuildPipeline(
       }
       const mapped = mapAssetArchivePath(file.path);
       if (collectedAssetArchivePaths.has(mapped)) {
-        // Already added from asset pass (or if unlinked asset file, add content)
+        // Already added from asset pass (or if unlinked asset file, add content + manifest entry)
         if (!zipEntries.has(mapped) && !assetByPath.has(file.path)) {
-          zipEntries.set(mapped, rewriteAudioRefsToSounds(file.content ?? ''));
+          const rewritten = rewriteAudioRefsToSounds(file.content ?? '');
+          const bytes = new TextEncoder().encode(rewritten);
+          const hash = await computeSha256Hex(bytes);
+          zipEntries.set(mapped, rewritten);
+          const spec = getAssetFormatSpec(file.path);
+          assetManifestEntries.push({
+            id: `asset_${mapped.replace(/[^a-zA-Z0-9._-]+/g, '_')}`,
+            name: file.name,
+            type: spec?.category ?? 'data',
+            path: mapped,
+            originalPath: file.path,
+            format: spec?.formatLabel ?? 'DATA',
+            mimeType: spec?.defaultMime ?? 'application/octet-stream',
+            hash,
+            sizeBytes: bytes.byteLength,
+          });
         }
       } else if (!prunedFiles.some((p) => p.path === file.path)) {
         prunedFiles.push({ path: file.path, reason: 'unused-asset' });
@@ -1049,6 +1310,14 @@ async function runBuildPipeline(
 
   // Generate standardized runtime data & localization files
   const builtAt = new Date().toISOString();
+  const assetManifestFile: WoamodAssetManifestFile = {
+    $schema: 'woa.assets.v1',
+    schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+    modId: project.manifest.modId,
+    assetCount: assetManifestEntries.length,
+    assets: assetManifestEntries,
+  };
+  zipEntries.set('data/assets.json', JSON.stringify(assetManifestFile, null, 2));
   zipEntries.set(
     'data/items.json',
     rewriteAudioRefsToSounds(serializeContentFile('item', project.manifest.modId, contents.items))
@@ -1068,6 +1337,10 @@ async function runBuildPipeline(
   zipEntries.set(
     'data/npcs.json',
     rewriteAudioRefsToSounds(serializeContentFile('npc', project.manifest.modId, contents.npcs))
+  );
+  zipEntries.set(
+    CONTENT_FILE_PATHS.monster,
+    rewriteAudioRefsToSounds(serializeContentFile('monster', project.manifest.modId, contents.monsters))
   );
   zipEntries.set(
     'data/creatures.json',
@@ -1321,7 +1594,10 @@ async function runBuildPipeline(
     if (typeof payload === 'string' && entryPath.endsWith('.json')) {
       const refMatches = payload.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s]+/g) ?? [];
       for (const refPath of refMatches) {
-        if (!zipEntries.has(refPath)) {
+        const hasRef =
+          zipEntries.has(refPath) ||
+          (entryPath === 'data/assets.json' && zipEntries.has(mapAssetArchivePath(refPath)));
+        if (!hasRef) {
           internalPathErrors++;
           diagnostics.push({
             level: 'error',
@@ -1423,7 +1699,11 @@ async function runBuildPipeline(
   });
 
   const spawnDiagnostics = await diagnoseWoamodSpawnArchive(blob, project);
-  if (!spawnDiagnostics.valid) {
+  const packageDiagnostics = spawnDiagnostics.packageDiagnostics;
+  const hasPackageFailure =
+    !spawnDiagnostics.valid || (packageDiagnostics !== undefined && !packageDiagnostics.valid);
+
+  if (hasPackageFailure) {
     for (const spawnErr of spawnDiagnostics.errors) {
       diagnostics.push({
         level: 'error',
@@ -1432,11 +1712,24 @@ async function runBuildPipeline(
         message: spawnErr,
       });
     }
+    for (const pkgErr of packageDiagnostics?.errors ?? []) {
+      if (!spawnDiagnostics.errors.includes(pkgErr)) {
+        diagnostics.push({
+          level: 'error',
+          code: 'EXPORT_PACKAGE_VERIFICATION_FAILED',
+          path: 'data/assets.json',
+          message: pkgErr,
+        });
+      }
+    }
     pipelineSteps.push({
       step: 9,
       label: t('builder.step9.label', { filename: packageFileName }),
       status: 'failed',
-      detail: spawnDiagnostics.errors[0] ?? 'Archive spawn verification failed.',
+      detail:
+        packageDiagnostics?.errors[0] ??
+        spawnDiagnostics.errors[0] ??
+        'Archive integrity verification failed.',
     });
 
     const blockedReport: BuildReport = {
@@ -1465,6 +1758,7 @@ async function runBuildPipeline(
       packagedPaths,
       validationReport,
       spawnDiagnostics,
+      packageDiagnostics,
     };
     return { report: blockedReport, blob: null };
   }
@@ -1518,6 +1812,7 @@ async function runBuildPipeline(
     packagedPaths,
     validationReport,
     spawnDiagnostics,
+    packageDiagnostics,
   };
 
   return { report, blob };
@@ -2051,6 +2346,15 @@ export async function diagnoseWoamodSpawnArchive(
   const totalRules = spawnsJsonRuleCount;
   const { summaryAr, summaryEn } = formatSpawnRuleCountSummary(totalRules);
 
+  const packageDiagnostics = await diagnoseWoamodPackageInternal(
+    zip,
+    modId,
+    modName,
+    totalRules,
+    rules.filter((r) => r.ruleSource === 'spawn_definition').length,
+    expectedProject
+  );
+
   return {
     modId,
     modName,
@@ -2063,7 +2367,389 @@ export async function diagnoseWoamodSpawnArchive(
     valid: errors.length === 0,
     summaryAr,
     summaryEn,
+    packageDiagnostics,
   };
+}
+
+function scanJsonObjectForOsPaths(
+  value: unknown,
+  pathPrefix: string,
+  found: string[],
+  depth = 0
+): void {
+  if (depth > 16 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    if (isUnsafeOsPathOrFileUrl(value)) {
+      found.push(`${pathPrefix}: "${value}"`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) =>
+      scanJsonObjectForOsPaths(item, `${pathPrefix}[${idx}]`, found, depth + 1)
+    );
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      scanJsonObjectForOsPaths(v, pathPrefix ? `${pathPrefix}.${k}` : k, found, depth + 1);
+    }
+  }
+}
+
+async function diagnoseWoamodPackageInternal(
+  zip: JSZip,
+  resolvedModId: string,
+  resolvedModName: string,
+  activeWorldSpawnsCount: number,
+  standaloneSpawnCount: number,
+  expectedProject?: ModProject
+): Promise<WoamodPackageDiagnostics> {
+  const pkgErrors: string[] = [];
+  const pkgWarnings: string[] = [];
+  const leakedOsPaths: string[] = [];
+  const missingReferences: string[] = [];
+
+  let version = expectedProject?.manifest.version ?? '';
+  let schemaVersion: number | undefined;
+  const manifestFile = zip.file('mod.json') ?? zip.file('mod.manifest.json');
+  if (manifestFile) {
+    try {
+      const m = JSON.parse(await manifestFile.async('string')) as Record<string, unknown>;
+      if (typeof m.version === 'string' && m.version.trim()) {
+        version = m.version.trim();
+      }
+      schemaVersion = parseSchemaVersionNumber(m.packageFormatVersion ?? m.schemaVersion) ?? undefined;
+      scanJsonObjectForOsPaths(m, manifestFile.name, leakedOsPaths);
+    } catch {
+      pkgErrors.push(`Malformed JSON in ${manifestFile.name}`);
+    }
+  } else {
+    pkgErrors.push('Archive is missing mod.json / mod.manifest.json');
+  }
+
+  const readEntryArray = async (
+    primaryPath: string,
+    fallbackPath?: string
+  ): Promise<Array<Record<string, unknown>>> => {
+    const file = zip.file(primaryPath) ?? (fallbackPath ? zip.file(fallbackPath) : null);
+    if (!file) return [];
+    try {
+      const parsed = JSON.parse(await file.async('string')) as { entries?: unknown[] };
+      return Array.isArray(parsed.entries)
+        ? parsed.entries.filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object')
+        : [];
+    } catch (err) {
+      pkgErrors.push(
+        `Malformed JSON in ${file.name}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return [];
+    }
+  };
+
+  const itemsArr = await readEntryArray(CONTENT_FILE_PATHS.item);
+  const weaponsArr = await readEntryArray(CONTENT_FILE_PATHS.weapon);
+  const armorArr = await readEntryArray(CONTENT_FILE_PATHS.armor);
+  const npcsArr = await readEntryArray(CONTENT_FILE_PATHS.npc, 'data/characters.json');
+  const monstersArr = await readEntryArray(CONTENT_FILE_PATHS.monster, 'data/creatures.json');
+  const buildingsArr = await readEntryArray(CONTENT_FILE_PATHS.building);
+  const worldObjectsArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.world_object);
+  const questsArr = await readEntryArray(CONTENT_FILE_PATHS.quest);
+  const recipesArr = await readEntryArray(CONTENT_FILE_PATHS.recipe);
+  const lootTablesArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.loot_table);
+  const dialoguesArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.dialogue);
+  const animationsArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.animation);
+  const audioCuesArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.audio);
+  const materialsArr = await readEntryArray(EXTENDED_CONFIG_FILE_PATHS.material);
+  const prefabsArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.prefab);
+  const aiBehaviorsArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.ai_behavior);
+  const worldMapsArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.world_map);
+  const proceduralRulesArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.procedural_rule);
+  const logicGraphsArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.logic_graph);
+  const eventsArr = await readEntryArray(SDK_CONFIG_FILE_PATHS.event);
+
+  const allContentCollections = [
+    { path: CONTENT_FILE_PATHS.item, entries: itemsArr },
+    { path: CONTENT_FILE_PATHS.weapon, entries: weaponsArr },
+    { path: CONTENT_FILE_PATHS.armor, entries: armorArr },
+    { path: CONTENT_FILE_PATHS.npc, entries: npcsArr },
+    { path: CONTENT_FILE_PATHS.monster, entries: monstersArr },
+    { path: CONTENT_FILE_PATHS.building, entries: buildingsArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.world_object, entries: worldObjectsArr },
+    { path: CONTENT_FILE_PATHS.quest, entries: questsArr },
+    { path: CONTENT_FILE_PATHS.recipe, entries: recipesArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.loot_table, entries: lootTablesArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.dialogue, entries: dialoguesArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.animation, entries: animationsArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.audio, entries: audioCuesArr },
+    { path: EXTENDED_CONFIG_FILE_PATHS.material, entries: materialsArr },
+    { path: SDK_CONFIG_FILE_PATHS.prefab, entries: prefabsArr },
+    { path: SDK_CONFIG_FILE_PATHS.ai_behavior, entries: aiBehaviorsArr },
+    { path: SDK_CONFIG_FILE_PATHS.world_map, entries: worldMapsArr },
+    { path: SDK_CONFIG_FILE_PATHS.procedural_rule, entries: proceduralRulesArr },
+    { path: SDK_CONFIG_FILE_PATHS.logic_graph, entries: logicGraphsArr },
+    { path: SDK_CONFIG_FILE_PATHS.event, entries: eventsArr },
+  ];
+
+  let customPropertiesCount = 0;
+  for (const col of allContentCollections) {
+    for (const entry of col.entries) {
+      if (entry.customProperties && typeof entry.customProperties === 'object' && !Array.isArray(entry.customProperties)) {
+        customPropertiesCount += Object.keys(entry.customProperties as Record<string, unknown>).length;
+      }
+    }
+  }
+
+  const contentCounts: WoamodPackageContentCounts = {
+    items: itemsArr.length,
+    weapons: weaponsArr.length,
+    armor: armorArr.length,
+    npcs: npcsArr.length,
+    monsters: monstersArr.length,
+    buildings: buildingsArr.length,
+    worldObjects: worldObjectsArr.length,
+    quests: questsArr.length,
+    recipes: recipesArr.length,
+    lootTables: lootTablesArr.length,
+    dialogues: dialoguesArr.length,
+    animations: animationsArr.length,
+    audioCues: audioCuesArr.length,
+    materials: materialsArr.length,
+    prefabs: prefabsArr.length,
+    aiBehaviors: aiBehaviorsArr.length,
+    worldMaps: worldMapsArr.length,
+    proceduralRules: proceduralRulesArr.length,
+    visualLogicGraphs: logicGraphsArr.length,
+    events: eventsArr.length,
+    activeWorldSpawns: Math.max(0, activeWorldSpawnsCount - standaloneSpawnCount),
+    standaloneSpawns: standaloneSpawnCount,
+    customPropertiesCount,
+  };
+
+  // Scan all JSON/WOA3D files inside archive for OS local paths and missing asset refs
+  const zipPathSet = new Set(
+    Object.values(zip.files)
+      .filter((f) => !f.dir)
+      .map((f) => f.name.replace(/\/$/, ''))
+  );
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const cleanPath = entry.name.replace(/\/$/, '');
+    if (cleanPath.toLowerCase().endsWith('.json') || cleanPath.toLowerCase().endsWith('.woa3d')) {
+      try {
+        const text = await entry.async('string');
+        const parsed = JSON.parse(text);
+        scanJsonObjectForOsPaths(parsed, cleanPath, leakedOsPaths);
+        const refMatches = text.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s]+/g) ?? [];
+        for (const r of refMatches) {
+          const normalizedRef = mapAssetArchivePath(r);
+          if (!zipPathSet.has(r) && !zipPathSet.has(normalizedRef)) {
+            missingReferences.push(`${cleanPath} -> ${r}`);
+          }
+        }
+      } catch {
+        // parse errors caught above or below
+      }
+    }
+  }
+
+  for (const leak of leakedOsPaths) {
+    pkgErrors.push(`Leaked OS/local path in archive: ${leak}`);
+  }
+  for (const miss of missingReferences) {
+    pkgErrors.push(`Broken asset reference in archive: ${miss}`);
+  }
+
+  // Asset manifest verification + asset binary breakdown
+  let models = 0;
+  let textures = 0;
+  let audio = 0;
+  let other = 0;
+  let totalAssetFiles = 0;
+
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const cleanPath = entry.name.replace(/\/$/, '');
+    if (!cleanPath.startsWith('assets/')) continue;
+    totalAssetFiles++;
+    const cat = getExpectedAssetCategoryForPath(cleanPath);
+    if (cat === '3d-model') models++;
+    else if (cat === 'texture') textures++;
+    else if (cat === 'audio') audio++;
+    else other++;
+  }
+
+  const assetsManifestFile = zip.file('data/assets.json');
+  let hasAssetManifest = false;
+  let hashesVerified = 0;
+  let hashMismatches = 0;
+
+  if (assetsManifestFile) {
+    hasAssetManifest = true;
+    try {
+      const parsedAssets = JSON.parse(await assetsManifestFile.async('string')) as Partial<WoamodAssetManifestFile>;
+      const list = Array.isArray(parsedAssets.assets) ? parsedAssets.assets : [];
+      for (const a of list) {
+        if (!a || typeof a.path !== 'string') continue;
+        const zipAsset = zip.file(a.path);
+        if (!zipAsset) {
+          hashMismatches++;
+          pkgErrors.push(`Asset manifest entry "${a.path}" is missing from archive.`);
+          continue;
+        }
+        const rawBytes = await zipAsset.async('uint8array');
+        if (typeof a.sizeBytes === 'number' && a.sizeBytes !== rawBytes.byteLength) {
+          hashMismatches++;
+          pkgErrors.push(
+            `Asset "${a.path}" size mismatch: manifest=${a.sizeBytes}, actual=${rawBytes.byteLength}.`
+          );
+          continue;
+        }
+        if (typeof a.hash === 'string' && a.hash.trim()) {
+          const actualHash = await computeSha256Hex(rawBytes);
+          if (actualHash !== a.hash.trim().toLowerCase()) {
+            hashMismatches++;
+            pkgErrors.push(`Asset "${a.path}" SHA-256 checksum mismatch.`);
+          } else {
+            hashesVerified++;
+          }
+        }
+      }
+    } catch (err) {
+      pkgErrors.push(
+        `Malformed JSON in data/assets.json: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  } else if (totalAssetFiles > 0) {
+    pkgWarnings.push('Legacy .woamod package does not include data/assets.json.');
+  }
+
+  // Localization inventory
+  const localizationLocales: string[] = [];
+  let localizedKeyCount = 0;
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const cleanPath = entry.name.replace(/\/$/, '');
+    if (!cleanPath.startsWith('localization/') || !cleanPath.endsWith('.json')) continue;
+    const locName = cleanPath.replace(/^localization\//, '').replace(/\.json$/i, '');
+    localizationLocales.push(locName);
+    try {
+      const parsedLoc = JSON.parse(await entry.async('string')) as { strings?: Record<string, unknown> };
+      if (parsedLoc.strings && typeof parsedLoc.strings === 'object') {
+        localizedKeyCount += Object.keys(parsedLoc.strings).length;
+      }
+    } catch {
+      pkgErrors.push(`Malformed localization file: ${cleanPath}`);
+    }
+  }
+
+  // Verify against expectedProject when called from build pipeline / test gate
+  if (expectedProject) {
+    const expContents = resolveProjectContents(expectedProject);
+    const checkCountAndIds = (
+      label: string,
+      expectedList: Array<{ id: string; customProperties?: Record<string, unknown> }>,
+      actualList: Array<Record<string, unknown>>
+    ) => {
+      if (expectedList.length !== actualList.length) {
+        pkgErrors.push(
+          `Expected ${expectedList.length} ${label} in exported archive, found ${actualList.length}.`
+        );
+      }
+      const byId = new Map(
+        actualList
+          .filter((a) => typeof a.id === 'string')
+          .map((a) => [String(a.id), a])
+      );
+      for (const exp of expectedList) {
+        const match = byId.get(exp.id);
+        if (!match) {
+          pkgErrors.push(`Expected ${label} "${exp.id}" is missing from exported archive.`);
+          continue;
+        }
+        if (exp.customProperties) {
+          const actualProps = match.customProperties as Record<string, unknown> | undefined;
+          for (const [k, v] of Object.entries(exp.customProperties)) {
+            if (!actualProps || actualProps[k] !== v) {
+              pkgErrors.push(
+                `Custom property "${k}" on ${label} "${exp.id}" was not preserved in exported archive.`
+              );
+            }
+          }
+        }
+      }
+    };
+
+    checkCountAndIds('item', expContents.items, itemsArr);
+    checkCountAndIds('weapon', expContents.weapons, weaponsArr);
+    checkCountAndIds('armor', expContents.armor, armorArr);
+    checkCountAndIds('npc', expContents.npcs, npcsArr);
+    checkCountAndIds('monster', expContents.monsters, monstersArr);
+    checkCountAndIds('building', expContents.buildings, buildingsArr);
+    checkCountAndIds('world_object', expContents.worldObjects ?? [], worldObjectsArr);
+    checkCountAndIds('quest', expContents.quests, questsArr);
+    checkCountAndIds('recipe', expContents.recipes, recipesArr);
+    checkCountAndIds('loot_table', expContents.lootTables ?? [], lootTablesArr);
+    checkCountAndIds('dialogue', expContents.dialogues ?? [], dialoguesArr);
+    checkCountAndIds('animation', expContents.animations ?? [], animationsArr);
+    checkCountAndIds('audio_cue', expContents.audioCues ?? [], audioCuesArr);
+    checkCountAndIds('material', expContents.materials ?? [], materialsArr);
+    checkCountAndIds('prefab', expContents.prefabs ?? [], prefabsArr);
+    checkCountAndIds('ai_behavior', expContents.aiBehaviors ?? [], aiBehaviorsArr);
+    checkCountAndIds('world_map', expContents.worldMaps ?? [], worldMapsArr);
+    checkCountAndIds('procedural_rule', expContents.proceduralRules ?? [], proceduralRulesArr);
+    checkCountAndIds('logic_graph', expContents.visualLogicGraphs ?? [], logicGraphsArr);
+    checkCountAndIds('event', expContents.events ?? [], eventsArr);
+  }
+
+  return {
+    modId: resolvedModId,
+    modName: resolvedModName,
+    version,
+    schemaVersion,
+    contentCounts,
+    assetCounts: {
+      total: totalAssetFiles,
+      models,
+      textures,
+      audio,
+      other,
+      hasAssetManifest,
+      hashesVerified,
+      hashMismatches,
+    },
+    localizationLocales: localizationLocales.sort(),
+    localizedKeyCount,
+    leakedOsPaths,
+    missingReferences,
+    warnings: pkgWarnings,
+    errors: pkgErrors,
+    valid: pkgErrors.length === 0,
+  };
+}
+
+export async function diagnoseWoamodPackage(
+  archiveSource: Blob | ArrayBuffer | Uint8Array | JSZip,
+  expectedProject?: ModProject
+): Promise<WoamodPackageDiagnostics> {
+  const spawnDiag = await diagnoseWoamodSpawnArchive(archiveSource, expectedProject);
+  if (spawnDiag.packageDiagnostics) {
+    return spawnDiag.packageDiagnostics;
+  }
+  const zip =
+    archiveSource instanceof JSZip
+      ? archiveSource
+      : archiveSource instanceof Blob
+        ? await JSZip.loadAsync(await archiveSource.arrayBuffer())
+        : await JSZip.loadAsync(archiveSource);
+  return diagnoseWoamodPackageInternal(
+    zip,
+    spawnDiag.modId,
+    spawnDiag.modName,
+    spawnDiag.totalRules,
+    spawnDiag.standaloneSpawnCount,
+    expectedProject
+  );
 }
 
 export async function verifyExportedWoamodArchive(
@@ -2071,9 +2757,10 @@ export async function verifyExportedWoamodArchive(
   expectedProject?: ModProject
 ): Promise<WoamodSpawnArchiveDiagnostics> {
   const diag = await diagnoseWoamodSpawnArchive(archiveSource, expectedProject);
-  if (!diag.valid) {
+  const allErrors = [...diag.errors, ...(diag.packageDiagnostics?.errors ?? [])];
+  if (allErrors.length > 0 || !diag.valid || (diag.packageDiagnostics && !diag.packageDiagnostics.valid)) {
     throw new Error(
-      `Exported .woamod spawn verification failed: ${diag.errors.join(' | ')}`
+      `Exported .woamod verification failed: ${Array.from(new Set(allErrors)).join(' | ')}`
     );
   }
   return diag;
@@ -2506,6 +3193,67 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     parseSchemaVersionNumber(rawManifest.schemaVersion) ??
     WOA_COMPATIBLE_PACKAGE_FORMATS[0];
 
+  const KNOWN_IMPORTED_MANIFEST_KEYS = new Set([
+    '$schema',
+    'schemaVersion',
+    'packageFormatVersion',
+    'compatiblePackageFormats',
+    'modApiSchema',
+    'modApiVersion',
+    'currentGameVersion',
+    'modId',
+    'name',
+    'version',
+    'author',
+    'description',
+    'localized',
+    'translations',
+    'supportedGameVersion',
+    'minGameVersion',
+    'maxGameVersion',
+    'categories',
+    'entryPoint',
+    'templateId',
+    'changelog',
+    'targetPlatforms',
+    'buildTarget',
+    'dependencies',
+    'loadOrder',
+    'compatibility',
+    'directories',
+    'registries',
+    'hubMetadata',
+    'stripDevDebugOnExport',
+    'devMode',
+    'localization',
+    'stats',
+    'builtAt',
+    'createdAt',
+    'updatedAt',
+    'extensions',
+  ]);
+  const manifestExt: Record<string, unknown> =
+    (rawManifest as unknown as Record<string, unknown>).extensions &&
+    typeof (rawManifest as unknown as Record<string, unknown>).extensions === 'object' &&
+    !Array.isArray((rawManifest as unknown as Record<string, unknown>).extensions)
+      ? {
+          ...(stripPrototypePollution(
+            (rawManifest as unknown as Record<string, unknown>).extensions
+          ) as Record<string, unknown>),
+        }
+      : {};
+  for (const [k, v] of Object.entries(rawManifest as unknown as Record<string, unknown>)) {
+    if (
+      KNOWN_IMPORTED_MANIFEST_KEYS.has(k) ||
+      k === '__proto__' ||
+      k === 'constructor' ||
+      k === 'prototype'
+    ) {
+      continue;
+    }
+    manifestExt[k] = stripPrototypePollution(v);
+  }
+
   const manifest: ModManifest = {
     modId: safeModId,
     name: mergedName.value,
@@ -2520,6 +3268,7 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     packageFormatVersion: resolvedPackageFormat,
     categories: rawManifest.categories?.length ? rawManifest.categories : ['Items'],
     entryPoint: sanitizeManifestEntryPoint(rawManifest.entryPoint),
+    ...(rawManifest.templateId ? { templateId: rawManifest.templateId } : {}),
     targetPlatforms: rawManifest.targetPlatforms?.length
       ? rawManifest.targetPlatforms
       : ['universal', 'windows', 'android'],
@@ -2533,10 +3282,35 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     ...(rawManifest.stripDevDebugOnExport !== undefined
       ? { stripDevDebugOnExport: rawManifest.stripDevDebugOnExport }
       : {}),
+    ...(Object.keys(manifestExt).length > 0 ? { extensions: manifestExt } : {}),
     changelog: rawManifest.changelog ?? [],
     createdAt: rawManifest.createdAt || new Date().toISOString(),
     updatedAt: rawManifest.updatedAt || new Date().toISOString(),
   };
+
+  // Load authoritative data/assets.json metadata when present (graceful fallback for legacy v1/v2)
+  const assetMetaByPath = new Map<string, WoamodAssetManifestEntry>();
+  const assetsManifestEntry = zip.file('data/assets.json');
+  if (assetsManifestEntry) {
+    try {
+      const rawAssetsJson = await readZipEntryTextBounded(assetsManifestEntry);
+      const parsedAssetsManifest = safeJsonParse<Partial<WoamodAssetManifestFile>>(rawAssetsJson);
+      if (Array.isArray(parsedAssetsManifest.assets)) {
+        for (const item of parsedAssetsManifest.assets) {
+          if (item && typeof item.path === 'string') {
+            assetMetaByPath.set(item.path, item);
+            if (typeof item.originalPath === 'string' && !assetMetaByPath.has(item.originalPath)) {
+              assetMetaByPath.set(item.originalPath, item);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      throw new Error(
+        `Invalid data/assets.json inside mod archive: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
 
   const now = new Date().toISOString();
   const files: ModFileNode[] = [];
@@ -2578,6 +3352,8 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     }
 
     if (spec) {
+      const manifestAsset = assetMetaByPath.get(cleanPath);
+
       if (spec.ext === 'woa3d') {
         if (!cleanPath.toLowerCase().startsWith('assets/models/')) {
           throw new Error(
@@ -2585,24 +3361,61 @@ export async function importModFromFile(file: File): Promise<ModProject> {
           );
         }
         const content = await readZipEntryTextBounded(entry);
+        const contentBytes = new TextEncoder().encode(content);
+        if (manifestAsset?.hash) {
+          const actualHash = await computeSha256Hex(contentBytes);
+          if (actualHash !== manifestAsset.hash.trim().toLowerCase()) {
+            throw new Error(
+              `Asset integrity verification failed for "${cleanPath}" (SHA-256 mismatch).`
+            );
+          }
+        }
         const parsedWoa3d = parseAndValidateWoa3dContent(content);
-        const assetId = `asset_import_${assets.length + 1}`;
+        const assetId =
+          manifestAsset?.id || parsedWoa3d.id || `asset_import_${assets.length + 1}`;
         assets.push({
           id: assetId,
-          name: name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
+          name:
+            manifestAsset?.name ||
+            parsedWoa3d.name ||
+            name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
           path: cleanPath,
           type: '3d-model',
-          modCategory: parsedWoa3d.modCategory,
-          preset: parsedWoa3d.preset,
+          modCategory: manifestAsset?.modCategory ?? parsedWoa3d.modCategory,
+          preset: manifestAsset?.preset ?? parsedWoa3d.preset,
+          originalFileName: manifestAsset?.originalFileName ?? name,
+          isImported: manifestAsset?.isImported ?? false,
           format: spec.formatLabel,
-          sizeBytes: content.length,
-          triangleEstimate: parsedWoa3d.triangleEstimate,
-          pivotMode: parsedWoa3d.pivotMode,
-          collision: parsedWoa3d.collision,
-          transform: parsedWoa3d.transform,
-          material: parsedWoa3d.material,
-          metadata: { source: 'package-import', imported: true },
-          createdAt: now,
+          sizeBytes: contentBytes.byteLength,
+          sha256: manifestAsset?.hash ?? (await computeSha256Hex(contentBytes)),
+          triangleEstimate: manifestAsset?.triangleEstimate ?? parsedWoa3d.triangleEstimate,
+          pivotMode: manifestAsset?.pivotMode ?? parsedWoa3d.pivotMode,
+          collision: manifestAsset?.collision ?? parsedWoa3d.collision,
+          transform: manifestAsset?.transform ?? parsedWoa3d.transform,
+          material: manifestAsset?.material ?? parsedWoa3d.material,
+          ...(manifestAsset?.sceneState ?? parsedWoa3d.sceneState
+            ? { sceneState: manifestAsset?.sceneState ?? parsedWoa3d.sceneState }
+            : {}),
+          ...(manifestAsset?.locked !== undefined || parsedWoa3d.locked !== undefined
+            ? { locked: manifestAsset?.locked ?? parsedWoa3d.locked }
+            : {}),
+          ...(manifestAsset?.hidden !== undefined || parsedWoa3d.hidden !== undefined
+            ? { hidden: manifestAsset?.hidden ?? parsedWoa3d.hidden }
+            : {}),
+          ...(manifestAsset?.collection ?? parsedWoa3d.collection
+            ? { collection: manifestAsset?.collection ?? parsedWoa3d.collection }
+            : {}),
+          ...(manifestAsset?.extensions ?? parsedWoa3d.extensions
+            ? { extensions: manifestAsset?.extensions ?? parsedWoa3d.extensions }
+            : {}),
+          metadata: {
+            source: 'package-import',
+            imported: true,
+            ...(parsedWoa3d.metadata ?? {}),
+            ...(manifestAsset?.metadata ?? {}),
+          },
+          createdAt: manifestAsset?.createdAt ?? now,
+          ...(manifestAsset?.updatedAt ? { updatedAt: manifestAsset.updatedAt } : {}),
         });
 
         files.push({
@@ -2619,55 +3432,68 @@ export async function importModFromFile(file: File): Promise<ModProject> {
       }
 
       const buf = await readZipEntryBufferBounded(entry);
-      const assetId = `asset_pkg_${assets.length + 1}_${Date.now().toString().slice(-4)}`;
-      const blobKey = `${safeModId}/${assetId}`;
-      await saveAssetBlob(blobKey, buf, spec.defaultMime);
+      const actualHash = await computeSha256Hex(buf);
+      if (manifestAsset?.hash && actualHash !== manifestAsset.hash.trim().toLowerCase()) {
+        throw new Error(
+          `Asset integrity verification failed for "${cleanPath}" (SHA-256 mismatch).`
+        );
+      }
 
-      let dimensions: ModAsset['dimensions'];
-      let triangleEstimate = 0;
-      let extractedMaterials: ModAsset['extractedMaterials'];
-      let resolution: ModAsset['resolution'];
-      let durationSeconds: number | undefined;
+      const assetId =
+        manifestAsset?.id || `asset_pkg_${assets.length + 1}_${Date.now().toString().slice(-4)}`;
+      const safeAssetId = assetId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const blobKey = `${safeModId}/${safeAssetId}`;
+      const mimeType = manifestAsset?.mimeType || spec.defaultMime;
+      await saveAssetBlob(blobKey, buf, mimeType);
 
-      if (spec.category === '3d-model') {
+      let dimensions: ModAsset['dimensions'] = manifestAsset?.dimensions;
+      let triangleEstimate = manifestAsset?.triangleEstimate ?? 0;
+      let extractedMaterials: ModAsset['extractedMaterials'] = manifestAsset?.extractedMaterials;
+      let resolution: ModAsset['resolution'] = manifestAsset?.resolution;
+      let durationSeconds: number | undefined = manifestAsset?.durationSeconds;
+
+      if (spec.category === '3d-model' && (!dimensions || triangleEstimate === 0)) {
         try {
           const stats = await inspect3DBuffer(buf, spec.ext);
-          dimensions = stats.dimensions;
-          triangleEstimate = stats.triangleEstimate;
-          extractedMaterials = stats.materials;
+          dimensions = dimensions ?? stats.dimensions;
+          triangleEstimate = triangleEstimate || stats.triangleEstimate;
+          extractedMaterials = extractedMaterials ?? stats.materials;
         } catch {
           // fallback
         }
-      } else if (spec.category === 'texture') {
-        resolution = await inspectImageBlob(new Blob([buf], { type: spec.defaultMime }));
-      } else if (spec.category === 'audio') {
-        durationSeconds = await inspectAudioBlob(
-          new Blob([buf], { type: spec.defaultMime })
-        );
+      } else if (spec.category === 'texture' && !resolution) {
+        resolution = await inspectImageBlob(new Blob([buf], { type: mimeType }));
+      } else if (spec.category === 'audio' && durationSeconds === undefined) {
+        durationSeconds = await inspectAudioBlob(new Blob([buf], { type: mimeType }));
       }
 
       assets.push({
         id: assetId,
-        name: name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
+        name: manifestAsset?.name || name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
         path: cleanPath,
-        type: spec.category,
+        type: manifestAsset?.type ?? spec.category,
+        ...(manifestAsset?.modCategory ? { modCategory: manifestAsset.modCategory } : {}),
         blobKey,
-        mimeType: spec.defaultMime,
-        originalFileName: name,
-        isImported: true,
-        format: spec.formatLabel,
+        mimeType,
+        originalFileName: manifestAsset?.originalFileName ?? name,
+        isImported: manifestAsset?.isImported ?? true,
+        format: manifestAsset?.format ?? spec.formatLabel,
         sizeBytes: buf.byteLength,
+        sha256: manifestAsset?.hash ?? actualHash,
+        ...(manifestAsset?.dependencies?.length ? { dependencies: manifestAsset.dependencies } : {}),
         triangleEstimate,
         dimensions,
         resolution,
         durationSeconds,
         extractedMaterials,
-        transform: {
+        ...(manifestAsset?.pivotMode ? { pivotMode: manifestAsset.pivotMode } : {}),
+        ...(manifestAsset?.collision ? { collision: manifestAsset.collision } : {}),
+        transform: manifestAsset?.transform ?? {
           position: { x: 0, y: 0, z: 0 },
           rotation: { x: 0, y: 0, z: 0 },
           scale: { x: 1, y: 1, z: 1 },
         },
-        material: {
+        material: manifestAsset?.material ?? {
           color: extractedMaterials?.[0]?.color ?? '#64748B',
           accentColor: '#3B82F6',
           roughness: 0.4,
@@ -2675,8 +3501,18 @@ export async function importModFromFile(file: File): Promise<ModProject> {
           emissiveIntensity: 0.25,
           wireframe: false,
         },
-        metadata: { source: 'package-import', localCopyStored: true },
-        createdAt: now,
+        ...(manifestAsset?.sceneState ? { sceneState: manifestAsset.sceneState } : {}),
+        ...(manifestAsset?.locked !== undefined ? { locked: manifestAsset.locked } : {}),
+        ...(manifestAsset?.hidden !== undefined ? { hidden: manifestAsset.hidden } : {}),
+        ...(manifestAsset?.collection ? { collection: manifestAsset.collection } : {}),
+        ...(manifestAsset?.extensions ? { extensions: manifestAsset.extensions } : {}),
+        metadata: {
+          source: 'package-import',
+          localCopyStored: true,
+          ...(manifestAsset?.metadata ?? {}),
+        },
+        createdAt: manifestAsset?.createdAt ?? now,
+        ...(manifestAsset?.updatedAt ? { updatedAt: manifestAsset.updatedAt } : {}),
       });
 
       files.push({

@@ -1,4 +1,5 @@
 import { CURRENT_MOD_CONTENT_SCHEMA_VERSION } from '@/src/core/api/woaModApiSpec';
+import { stripPrototypePollution } from '@/src/core/security/importGuard';
 import {
   buildLocalizedExportMap,
   type LocalizedTextMap,
@@ -21,6 +22,8 @@ import {
   ContentValidationIssue,
   CraftingRecipeDefinition,
   CraftingStationType,
+  CustomPropertiesMap,
+  CustomPropertyValue,
   DialogueTreeDefinition,
   ExtendedConfigKind,
   ItemCategory,
@@ -55,6 +58,7 @@ import {
   WeaponDefinition,
   WeatherCondition,
   WoAContentBase,
+  WoamodAssetManifestFile,
   WorldMapDefinition,
   WorldObjectDefinition,
   WorldSpawnContentKind,
@@ -389,6 +393,90 @@ export function validateNamespacedId(
   return issues;
 }
 
+const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CUSTOM_PROP_KEY_REGEX = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+export function sanitizeCustomProperties(raw: unknown): CustomPropertiesMap | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: CustomPropertiesMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = k.trim();
+    if (!cleanKey || FORBIDDEN_PROP_KEYS.has(cleanKey)) continue;
+    if (typeof v === 'string' || typeof v === 'boolean') {
+      out[cleanKey] = v;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[cleanKey] = Object.is(v, -0) ? 0 : v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function extractSafeUnknownKeys(
+  raw: Record<string, unknown>,
+  knownKeys: Set<string>
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  const existingExt =
+    raw.extensions && typeof raw.extensions === 'object' && !Array.isArray(raw.extensions)
+      ? (stripPrototypePollution(raw.extensions) as Record<string, unknown>)
+      : undefined;
+  if (existingExt) {
+    Object.assign(out, existingExt);
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    if (knownKeys.has(key) || FORBIDDEN_PROP_KEYS.has(key) || key === 'extensions') continue;
+    if (val !== undefined) {
+      out[key] = stripPrototypePollution(val);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function isUnsafeOsPathOrFileUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return (
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith('\\\\') ||
+    /^file:\/\//i.test(trimmed) ||
+    /^\/(?:Users|home|var|tmp|opt|etc|mnt|Volumes|storage\/emulated)\//i.test(trimmed)
+  );
+}
+
+export function validateCustomProperties(
+  customProperties?: CustomPropertiesMap
+): ContentValidationIssue[] {
+  if (!customProperties) return [];
+  const issues: ContentValidationIssue[] = [];
+  for (const [key, val] of Object.entries(customProperties)) {
+    if (!key.trim() || !CUSTOM_PROP_KEY_REGEX.test(key)) {
+      issues.push({
+        field: `customProperties.${key}`,
+        level: 'error',
+        message: t('val.customPropInvalidKey', { key }),
+      });
+    }
+    const validType =
+      typeof val === 'string' ||
+      typeof val === 'boolean' ||
+      (typeof val === 'number' && Number.isFinite(val));
+    if (!validType) {
+      issues.push({
+        field: `customProperties.${key}`,
+        level: 'error',
+        message: t('val.customPropInvalidValue', { key }),
+      });
+    } else if (typeof val === 'string' && isUnsafeOsPathOrFileUrl(val)) {
+      issues.push({
+        field: `customProperties.${key}`,
+        level: 'error',
+        message: t('val.customPropOsPath', { key, value: val }),
+      });
+    }
+  }
+  return issues;
+}
+
 function validateBaseFields(
   entry: WoAContentBase,
   expectedModId: string,
@@ -411,6 +499,8 @@ function validateBaseFields(
       message: t('val.descriptionRequired'),
     });
   }
+
+  issues.push(...validateCustomProperties(entry.customProperties));
 
   return issues;
 }
@@ -630,8 +720,17 @@ export function cloneSpawnConfig(
       conditions: {
         ...loc.conditions,
         biomes: [...(loc.conditions?.biomes ?? [])],
+        ...(loc.conditions?.extensions
+          ? { extensions: stripPrototypePollution(loc.conditions.extensions) as Record<string, unknown> }
+          : {}),
       },
+      ...(loc.extensions
+        ? { extensions: stripPrototypePollution(loc.extensions) as Record<string, unknown> }
+        : {}),
     })),
+    ...(cfg.extensions
+      ? { extensions: stripPrototypePollution(cfg.extensions) as Record<string, unknown> }
+      : {}),
   };
 }
 
@@ -643,6 +742,43 @@ function readNumOrFallback(raw: unknown, fallback: number): number {
   }
   return Object.is(fallback, -0) ? 0 : fallback;
 }
+
+const KNOWN_SPAWN_CONFIG_KEYS = new Set([
+  'enabled',
+  'mode',
+  'referenceObjectId',
+  'behavior',
+  'locations',
+]);
+
+const KNOWN_SPAWN_LOCATION_KEYS = new Set([
+  'spawnId',
+  'label',
+  'enabled',
+  'quantity',
+  'position',
+  'rotation',
+  'scale',
+  'area',
+  'conditions',
+]);
+
+const KNOWN_SPAWN_CONDITION_KEYS = new Set([
+  'onNewWorld',
+  'onWorldLoadIfUnspawned',
+  'onChunkLoad',
+  'onPlayerEnterArea',
+  'enterAreaRadius',
+  'timeOfDay',
+  'weather',
+  'biomes',
+  'regionOrDimension',
+  'requiredQuestId',
+  'worldCondition',
+  'minPlayerDistance',
+  'maxPlayerDistance',
+  'preventDuplicateOnChunkReload',
+]);
 
 export function normalizeContentSpawnConfig(
   raw: unknown
@@ -681,6 +817,8 @@ export function normalizeContentSpawnConfig(
 
     const rawTime = typeof rawCond.timeOfDay === 'string' ? rawCond.timeOfDay : 'any';
     const rawWeather = typeof rawCond.weather === 'string' ? rawCond.weather : 'any';
+    const condExt = extractSafeUnknownKeys(rawCond, KNOWN_SPAWN_CONDITION_KEYS);
+    const locExt = extractSafeUnknownKeys(loc, KNOWN_SPAWN_LOCATION_KEYS);
 
     const normalized: ContentSpawnLocation = {
       spawnId: typeof loc.spawnId === 'string' ? loc.spawnId : `spawn_loc_${idx + 1}`,
@@ -727,7 +865,9 @@ export function normalizeContentSpawnConfig(
           typeof rawCond.preventDuplicateOnChunkReload === 'boolean'
             ? rawCond.preventDuplicateOnChunkReload
             : true,
+        ...(condExt ? { extensions: condExt } : {}),
       },
+      ...(locExt ? { extensions: locExt } : {}),
     };
 
     if (rawArea) {
@@ -751,8 +891,9 @@ export function normalizeContentSpawnConfig(
   });
 
   const rawBeh = obj.behavior && typeof obj.behavior === 'object'
-    ? (obj.behavior as Record<string, unknown>)
+    ? (stripPrototypePollution(obj.behavior) as Record<string, unknown>)
     : undefined;
+  const spawnExt = extractSafeUnknownKeys(obj, KNOWN_SPAWN_CONFIG_KEYS);
 
   return {
     enabled: Boolean(obj.enabled),
@@ -761,6 +902,7 @@ export function normalizeContentSpawnConfig(
       typeof obj.referenceObjectId === 'string' ? obj.referenceObjectId : '',
     behavior: rawBeh ? ({ ...rawBeh } as ContentSpawnBehavior) : undefined,
     locations,
+    ...(spawnExt ? { extensions: spawnExt } : {}),
   };
 }
 
@@ -2091,8 +2233,19 @@ export function serializeContentEntryForExport<T extends WoAContentBase>(
     interactionPrompt?: LocalizedTextMap;
   };
 } {
-  const { uid: _uid, ...rest } = entry as T & Record<string, unknown>;
-  const cloned: Record<string, unknown> = { ...rest };
+  const { uid: _uid, extensions, customProperties, ...rest } = entry as T & Record<string, unknown>;
+  const safeRest = stripPrototypePollution(rest) as Record<string, unknown>;
+  const safeExt =
+    extensions && typeof extensions === 'object' && !Array.isArray(extensions)
+      ? (stripPrototypePollution(extensions) as Record<string, unknown>)
+      : undefined;
+  const cleanCustomProps = sanitizeCustomProperties(customProperties);
+  const cloned: Record<string, unknown> = {
+    ...(safeExt ?? {}),
+    ...safeRest,
+    ...(cleanCustomProps ? { customProperties: cleanCustomProps } : {}),
+    ...(safeExt && Object.keys(safeExt).length > 0 ? { extensions: safeExt } : {}),
+  };
 
   const localizedName = buildLocalizedExportMap(entry.name, entry.translations?.name);
   const localizedDesc = buildLocalizedExportMap(
@@ -2651,6 +2804,7 @@ export function buildStandardRegistryJson(
         ...CONTENT_FILE_PATHS,
         ...EXTENDED_CONFIG_FILE_PATHS,
         ...SDK_CONFIG_FILE_PATHS,
+        assets: 'data/assets.json',
         loadOrder: 'data/load_order.json',
       },
       entries: [...allEntries, ...standaloneAssetEntries],
@@ -2658,6 +2812,52 @@ export function buildStandardRegistryJson(
     null,
     2
   );
+}
+
+export function serializeWorkspaceAssetManifestFile(
+  modId: string,
+  assets: ModAsset[]
+): string {
+  const payload: WoamodAssetManifestFile = {
+    $schema: 'woa.assets.v1',
+    schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+    modId,
+    assetCount: assets.length,
+    assets: assets.map((a) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      ...(a.modCategory ? { modCategory: a.modCategory } : {}),
+      ...(a.preset ? { preset: a.preset } : {}),
+      path: a.path,
+      originalPath: a.path,
+      ...(a.originalFileName ? { originalFileName: a.originalFileName } : {}),
+      format: a.format,
+      mimeType: a.mimeType ?? 'application/octet-stream',
+      hash: a.sha256 ?? '',
+      sizeBytes: a.sizeBytes,
+      ...(a.isImported !== undefined ? { isImported: a.isImported } : {}),
+      ...(a.dependencies?.length ? { dependencies: [...a.dependencies] } : {}),
+      ...(a.dimensions ? { dimensions: a.dimensions } : {}),
+      ...(a.resolution ? { resolution: a.resolution } : {}),
+      ...(a.durationSeconds !== undefined ? { durationSeconds: a.durationSeconds } : {}),
+      ...(a.triangleEstimate !== undefined ? { triangleEstimate: a.triangleEstimate } : {}),
+      ...(a.pivotMode ? { pivotMode: a.pivotMode } : {}),
+      ...(a.collision ? { collision: a.collision } : {}),
+      ...(a.transform ? { transform: a.transform } : {}),
+      ...(a.material ? { material: a.material } : {}),
+      ...(a.extractedMaterials ? { extractedMaterials: a.extractedMaterials } : {}),
+      ...(a.sceneState ? { sceneState: a.sceneState } : {}),
+      ...(a.locked !== undefined ? { locked: a.locked } : {}),
+      ...(a.hidden !== undefined ? { hidden: a.hidden } : {}),
+      ...(a.collection ? { collection: a.collection } : {}),
+      ...(a.metadata ? { metadata: a.metadata } : {}),
+      ...(a.extensions ? { extensions: a.extensions } : {}),
+      createdAt: a.createdAt,
+      ...(a.updatedAt ? { updatedAt: a.updatedAt } : {}),
+    })),
+  };
+  return JSON.stringify(payload, null, 2);
 }
 
 function hydrateEntriesFromJson<T extends WoAContentBase>(
@@ -2698,11 +2898,22 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
             }
           : item.translations;
 
+      const safeItem = stripPrototypePollution(item) as Record<string, unknown>;
+      const cleanCustomProps = sanitizeCustomProperties(safeItem.customProperties);
+      const itemExtensions =
+        safeItem.extensions && typeof safeItem.extensions === 'object' && !Array.isArray(safeItem.extensions)
+          ? (stripPrototypePollution(safeItem.extensions) as Record<string, unknown>)
+          : undefined;
+
       const hydrated: Record<string, unknown> = {
-        ...item,
+        ...safeItem,
         name: nameMerged.value,
         description: descMerged.value,
         ...(translations ? { translations } : {}),
+        ...(cleanCustomProps ? { customProperties: cleanCustomProps } : {}),
+        ...(itemExtensions && Object.keys(itemExtensions).length > 0
+          ? { extensions: itemExtensions }
+          : {}),
         uid: item.uid || `${prefix}_${idx}_${Date.now().toString(36)}`,
       };
 
@@ -3064,6 +3275,10 @@ export function syncContentFilesInProject(
       serializeSdkConfigFile('event', modId, normalizedContents.events ?? []),
     ],
     ['data/load_order.json', serializeLoadOrderFile(project.manifest)],
+    [
+      'data/assets.json',
+      serializeWorkspaceAssetManifestFile(modId, project.assets),
+    ],
     [
       'data/registry.json',
       buildStandardRegistryJson(project.manifest, normalizedContents, project.assets),

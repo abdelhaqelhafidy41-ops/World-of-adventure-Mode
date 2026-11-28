@@ -240,6 +240,9 @@ export interface ModAsset {
   hidden?: boolean;
   collection?: string;
   sceneState?: SceneEditorState;
+  sha256?: string;
+  dependencies?: string[];
+  extensions?: Record<string, unknown>;
   metadata: Record<string, string | number | boolean>;
   createdAt: string;
   updatedAt?: string;
@@ -336,6 +339,7 @@ export interface ModManifest {
   templateId?: ModTemplateId;
   hubMetadata?: ModHubMetadata;
   stripDevDebugOnExport?: boolean;
+  extensions?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }
@@ -467,6 +471,101 @@ export interface WoamodSpawnDiagnosticRule {
   sourceFiles: string[];
 }
 
+export interface WoamodAssetManifestEntry {
+  id: string;
+  name: string;
+  type: '3d-model' | 'texture' | 'audio' | 'data';
+  modCategory?: AssetModCategory;
+  preset?: AssetPresetKind;
+  path: string;
+  originalPath?: string;
+  originalFileName?: string;
+  format: string;
+  mimeType: string;
+  hash: string; // sha256 hex digest
+  sizeBytes: number;
+  isImported?: boolean;
+  dependencies?: string[];
+  dimensions?: ModelDimensions;
+  resolution?: { width: number; height: number };
+  durationSeconds?: number;
+  triangleEstimate?: number;
+  pivotMode?: PivotMode;
+  collision?: AssetCollisionConfig;
+  transform?: AssetTransform;
+  material?: AssetMaterialConfig;
+  extractedMaterials?: ExtractedMaterialInfo[];
+  sceneState?: SceneEditorState;
+  locked?: boolean;
+  hidden?: boolean;
+  collection?: string;
+  metadata?: Record<string, string | number | boolean>;
+  extensions?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface WoamodAssetManifestFile {
+  $schema: 'woa.assets.v1';
+  schemaVersion: number;
+  modId: string;
+  assetCount: number;
+  assets: WoamodAssetManifestEntry[];
+}
+
+export interface WoamodPackageContentCounts {
+  items: number;
+  weapons: number;
+  armor: number;
+  npcs: number;
+  monsters: number;
+  buildings: number;
+  worldObjects: number;
+  quests: number;
+  recipes: number;
+  lootTables: number;
+  dialogues: number;
+  animations: number;
+  audioCues: number;
+  materials: number;
+  prefabs: number;
+  aiBehaviors: number;
+  worldMaps: number;
+  proceduralRules: number;
+  visualLogicGraphs: number;
+  events: number;
+  activeWorldSpawns: number;
+  standaloneSpawns: number;
+  customPropertiesCount: number;
+}
+
+export interface WoamodPackageAssetCounts {
+  total: number;
+  models: number;
+  textures: number;
+  audio: number;
+  other: number;
+  hasAssetManifest: boolean;
+  hashesVerified: number;
+  hashMismatches: number;
+}
+
+export interface WoamodPackageDiagnostics {
+  modId: string;
+  modName: string;
+  version: string;
+  schemaVersion?: number;
+  contentCounts: WoamodPackageContentCounts;
+  assetCounts: WoamodPackageAssetCounts;
+  localizationLocales: string[];
+  localizedKeyCount: number;
+  leakedOsPaths: string[];
+  missingReferences: string[];
+  warnings: string[];
+  errors: string[];
+  valid: boolean;
+}
+
 export interface WoamodSpawnArchiveDiagnostics {
   modId: string;
   modName: string;
@@ -479,6 +578,7 @@ export interface WoamodSpawnArchiveDiagnostics {
   valid: boolean;
   summaryAr: string;
   summaryEn: string;
+  packageDiagnostics?: WoamodPackageDiagnostics;
 }
 
 export interface BuildReport {
@@ -507,6 +607,7 @@ export interface BuildReport {
   packagedPaths: string[];
   validationReport?: ModValidationReport;
   spawnDiagnostics?: WoamodSpawnArchiveDiagnostics;
+  packageDiagnostics?: WoamodPackageDiagnostics;
 }
 
 export interface ProjectBackupRecord {

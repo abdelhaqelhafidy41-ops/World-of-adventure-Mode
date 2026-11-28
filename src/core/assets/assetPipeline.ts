@@ -12,6 +12,7 @@ import {
   assertSafeLocalAssetSize,
   safeJsonParse,
   sanitizeSafeModId,
+  stripPrototypePollution,
 } from '@/src/core/security/importGuard';
 import { t } from '@/src/i18n';
 import {
@@ -131,6 +132,159 @@ export const SUPPORTED_PACKAGED_ASSET_EXTENSIONS = new Set(
 
 export const ACCEPTED_ASSET_INPUT_EXTENSIONS =
   '.glb,.gltf,.obj,.woa3d,.png,.jpg,.jpeg,.wav,.ogg,.mp3';
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function pureTsSha256Hex(bytes: Uint8Array): string {
+  const bitLen = bytes.length * 8;
+  const withOne = bytes.length + 1;
+  const padLen = (64 - ((withOne + 8) % 64)) % 64;
+  const padded = new Uint8Array(withOne + padLen + 8);
+  padded.set(bytes, 0);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  const hi = Math.floor(bitLen / 0x100000000);
+  const lo = bitLen >>> 0;
+  view.setUint32(padded.length - 8, hi, false);
+  view.setUint32(padded.length - 4, lo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export async function computeSha256Hex(
+  input: ArrayBuffer | Uint8Array | string
+): Promise<string> {
+  const bytes =
+    typeof input === 'string'
+      ? new TextEncoder().encode(input)
+      : input instanceof Uint8Array
+        ? input
+        : new Uint8Array(input);
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle && typeof subtle.digest === 'function') {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const digest = await subtle.digest('SHA-256', copy.buffer);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback to pure TS SHA-256
+  }
+  return pureTsSha256Hex(bytes);
+}
+
+function normalizeGltfRelativePath(baseDir: string, uri: string): string {
+  const rawParts = [...(baseDir ? baseDir.split('/') : []), ...uri.split('/')];
+  const out: string[] = [];
+  for (const part of rawParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+export function extractGltfAssetDependencies(
+  rawText: string,
+  baseDir: string,
+  knownPaths: Set<string>
+): string[] {
+  const deps = new Set<string>();
+  try {
+    const parsed = safeJsonParse<{
+      buffers?: { uri?: string }[];
+      images?: { uri?: string }[];
+    }>(rawText);
+    for (const buf of parsed.buffers ?? []) {
+      if (buf?.uri && !buf.uri.startsWith('data:')) {
+        deps.add(normalizeGltfRelativePath(baseDir, buf.uri));
+      }
+    }
+    for (const img of parsed.images ?? []) {
+      if (img?.uri && !img.uri.startsWith('data:')) {
+        const direct = normalizeGltfRelativePath(baseDir, img.uri);
+        const fallback = `assets/textures/${img.uri.split('/').pop()}`;
+        if (knownPaths.has(direct)) {
+          deps.add(direct);
+        } else if (knownPaths.has(fallback)) {
+          deps.add(fallback);
+        } else {
+          deps.add(direct);
+        }
+      }
+    }
+  } catch {
+    // ignore invalid GLTF JSON here (validated elsewhere)
+  }
+  return Array.from(deps);
+}
 
 export function getFileExtension(filename: string): string {
   const parts = filename.toLowerCase().split('.');
@@ -389,6 +543,8 @@ function isFiniteVec3(val: unknown): val is { x: number; y: number; z: number } 
 export interface ParsedWoa3dAsset {
   $schema?: string;
   schemaVersion?: number;
+  id?: string;
+  name?: string;
   format: 'WOA3D';
   type: '3d-model';
   category: '3d-model';
@@ -401,7 +557,39 @@ export interface ParsedWoa3dAsset {
   transform: AssetTransform;
   material: AssetMaterialConfig;
   triangleEstimate: number;
+  sceneState?: ModAsset['sceneState'];
+  locked?: boolean;
+  hidden?: boolean;
+  collection?: string;
+  metadata?: Record<string, string | number | boolean>;
+  extensions?: Record<string, unknown>;
 }
+
+const KNOWN_WOA3D_KEYS = new Set([
+  '$schema',
+  'schemaVersion',
+  'id',
+  'name',
+  'format',
+  'type',
+  'category',
+  'contentType',
+  'preset',
+  'modCategory',
+  'pivotMode',
+  'collision',
+  'transform',
+  'material',
+  'triangleEstimate',
+  'sceneState',
+  'locked',
+  'hidden',
+  'collection',
+  'metadata',
+  'extensions',
+  'supportedGameVersion',
+  'minGameVersion',
+]);
 
 const VALID_WOA3D_SCHEMAS = new Set([
   'woa.asset3d.v1',
@@ -609,9 +797,35 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
     };
   }
 
+  const extensions: Record<string, unknown> =
+    obj.extensions && typeof obj.extensions === 'object' && !Array.isArray(obj.extensions)
+      ? { ...(stripPrototypePollution(obj.extensions) as Record<string, unknown>) }
+      : {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (KNOWN_WOA3D_KEYS.has(key) || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      continue;
+    }
+    extensions[key] = stripPrototypePollution(val);
+  }
+
+  const parsedMetadata =
+    obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
+      ? (Object.fromEntries(
+          Object.entries(obj.metadata as Record<string, unknown>).filter(
+            ([k, v]) =>
+              k !== '__proto__' &&
+              k !== 'constructor' &&
+              k !== 'prototype' &&
+              (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+          )
+        ) as Record<string, string | number | boolean>)
+      : undefined;
+
   return {
     ...(resolvedSchema ? { $schema: resolvedSchema } : {}),
     ...(resolvedSchemaVersion !== undefined ? { schemaVersion: resolvedSchemaVersion } : {}),
+    ...(typeof obj.id === 'string' && obj.id.trim() ? { id: obj.id.trim() } : {}),
+    ...(typeof obj.name === 'string' && obj.name.trim() ? { name: obj.name.trim() } : {}),
     format: 'WOA3D',
     type: '3d-model',
     category: '3d-model',
@@ -624,6 +838,16 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
     transform,
     material,
     triangleEstimate: WOA3D_TRIANGLE_BY_PRESET[preset] ?? 1180,
+    ...(obj.sceneState && typeof obj.sceneState === 'object' && !Array.isArray(obj.sceneState)
+      ? { sceneState: stripPrototypePollution(obj.sceneState) as ModAsset['sceneState'] }
+      : {}),
+    ...(typeof obj.locked === 'boolean' ? { locked: obj.locked } : {}),
+    ...(typeof obj.hidden === 'boolean' ? { hidden: obj.hidden } : {}),
+    ...(typeof obj.collection === 'string' && obj.collection.trim()
+      ? { collection: obj.collection.trim() }
+      : {}),
+    ...(parsedMetadata && Object.keys(parsedMetadata).length > 0 ? { metadata: parsedMetadata } : {}),
+    ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
   };
 }
 
@@ -631,7 +855,13 @@ export function serializeWoa3dAsset(
   asset: Pick<
     ModAsset,
     'format' | 'preset' | 'modCategory' | 'pivotMode' | 'collision' | 'transform' | 'material'
-  > & { schemaVersion?: number; $schema?: string }
+  > &
+    Partial<
+      Pick<
+        ModAsset,
+        'id' | 'name' | 'sceneState' | 'locked' | 'hidden' | 'collection' | 'metadata' | 'extensions'
+      >
+    > & { schemaVersion?: number; $schema?: string }
 ): string {
   const schemaVersion =
     asset.schemaVersion ??
@@ -644,10 +874,18 @@ export function serializeWoa3dAsset(
     preset: asset.preset,
   });
 
+  const safeExt =
+    asset.extensions && typeof asset.extensions === 'object'
+      ? (stripPrototypePollution(asset.extensions) as Record<string, unknown>)
+      : undefined;
+
   return JSON.stringify(
     {
+      ...(safeExt ?? {}),
       $schema: schemaId,
       schemaVersion,
+      ...(asset.id ? { id: asset.id } : {}),
+      ...(asset.name ? { name: asset.name } : {}),
       format: asset.format || 'WOA3D',
       type: '3d-model',
       category: '3d-model',
@@ -657,6 +895,12 @@ export function serializeWoa3dAsset(
       collision: asset.collision ?? DEFAULT_WOA3D_COLLISION,
       transform: asset.transform,
       material: asset.material,
+      ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
+      ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
+      ...(asset.hidden !== undefined ? { hidden: asset.hidden } : {}),
+      ...(asset.collection ? { collection: asset.collection } : {}),
+      ...(asset.metadata && Object.keys(asset.metadata).length > 0 ? { metadata: asset.metadata } : {}),
+      ...(safeExt && Object.keys(safeExt).length > 0 ? { extensions: safeExt } : {}),
     },
     null,
     2
@@ -826,9 +1070,93 @@ export async function inspect3DBuffer(
   });
 }
 
+function parseImageDimensionsFromHeader(bytes: Uint8Array): { width: number; height: number } {
+  // PNG signature + IHDR width/height (big-endian uint32 at offsets 16 and 20)
+  if (
+    bytes.byteLength >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[12] === 0x49 &&
+    bytes[13] === 0x48 &&
+    bytes[14] === 0x44 &&
+    bytes[15] === 0x52
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return {
+      width: view.getUint32(16, false),
+      height: view.getUint32(20, false),
+    };
+  }
+  // GIF87a / GIF89a header (little-endian uint16 at offsets 6 and 8)
+  if (
+    bytes.byteLength >= 10 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return {
+      width: view.getUint16(6, true),
+      height: view.getUint16(8, true),
+    };
+  }
+  return { width: 0, height: 0 };
+}
+
+function parseWavDurationFromHeader(bytes: Uint8Array): number {
+  if (
+    bytes.byteLength < 44 ||
+    bytes[0] !== 0x52 ||
+    bytes[1] !== 0x49 ||
+    bytes[2] !== 0x46 ||
+    bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 ||
+    bytes[9] !== 0x41 ||
+    bytes[10] !== 0x56 ||
+    bytes[11] !== 0x45
+  ) {
+    return 0;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  let byteRate = 0;
+  let dataBytes = 0;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3]
+    );
+    const chunkSize = view.getUint32(offset + 4, true);
+    const bodyOffset = offset + 8;
+    if (id === 'fmt ' && bodyOffset + 12 <= bytes.byteLength) {
+      byteRate = view.getUint32(bodyOffset + 8, true);
+    } else if (id === 'data') {
+      dataBytes = chunkSize;
+    }
+    if (chunkSize === 0 && offset + 8 >= bytes.byteLength) break;
+    offset = bodyOffset + chunkSize + (chunkSize % 2);
+  }
+  if (byteRate > 0 && dataBytes > 0) {
+    return Number(Math.max(0.01, dataBytes / byteRate).toFixed(2));
+  }
+  return 0;
+}
+
 export async function inspectImageBlob(
   blob: Blob
 ): Promise<{ width: number; height: number }> {
+  if (
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return parseImageDimensionsFromHeader(bytes);
+  }
   return await new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
@@ -846,6 +1174,15 @@ export async function inspectImageBlob(
 }
 
 export async function inspectAudioBlob(blob: Blob): Promise<number> {
+  if (
+    typeof Audio === 'undefined' ||
+    typeof window === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return parseWavDurationFromHeader(bytes);
+  }
   return await new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const audio = new Audio();
@@ -917,11 +1254,14 @@ export async function importLocalAssetFile(
     const parsedWoa3d = parseAndValidateWoa3dContent(rawText);
     const resolvedSchemaVersion =
       parsedWoa3d.schemaVersion ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION;
+    const resolvedName = replaceAsset?.name ?? parsedWoa3d.name ?? displayName;
     const serialized = serializeWoa3dAsset({
       $schema:
         parsedWoa3d.$schema ??
         (resolvedSchemaVersion === 1 ? 'woa.asset3d.v1' : 'woa.asset3d.v2'),
       schemaVersion: resolvedSchemaVersion,
+      id: assetId,
+      name: resolvedName,
       format: 'WOA3D',
       preset: parsedWoa3d.preset,
       modCategory: replaceAsset?.modCategory ?? parsedWoa3d.modCategory,
@@ -929,11 +1269,18 @@ export async function importLocalAssetFile(
       collision: replaceAsset?.collision ?? parsedWoa3d.collision,
       transform: parsedWoa3d.transform,
       material: parsedWoa3d.material,
+      sceneState: replaceAsset?.sceneState ?? parsedWoa3d.sceneState,
+      locked: replaceAsset?.locked ?? parsedWoa3d.locked,
+      hidden: replaceAsset?.hidden ?? parsedWoa3d.hidden,
+      collection: replaceAsset?.collection ?? parsedWoa3d.collection,
+      metadata: parsedWoa3d.metadata,
+      extensions: parsedWoa3d.extensions,
     });
+    const sha256 = await computeSha256Hex(serialized);
 
     const asset: ModAsset = {
       id: assetId,
-      name: displayName,
+      name: resolvedName,
       path: targetPath,
       type: '3d-model',
       modCategory: replaceAsset?.modCategory ?? parsedWoa3d.modCategory,
@@ -941,13 +1288,28 @@ export async function importLocalAssetFile(
       originalFileName: file.name,
       isImported: false,
       format: spec.formatLabel,
-      sizeBytes: serialized.length,
+      sizeBytes: new TextEncoder().encode(serialized).length,
+      sha256,
       triangleEstimate: parsedWoa3d.triangleEstimate,
       pivotMode: replaceAsset?.pivotMode ?? parsedWoa3d.pivotMode,
       collision: replaceAsset?.collision ?? parsedWoa3d.collision,
       transform: parsedWoa3d.transform,
       material: parsedWoa3d.material,
+      ...(replaceAsset?.sceneState ?? parsedWoa3d.sceneState
+        ? { sceneState: replaceAsset?.sceneState ?? parsedWoa3d.sceneState }
+        : {}),
+      ...(replaceAsset?.locked ?? parsedWoa3d.locked !== undefined
+        ? { locked: replaceAsset?.locked ?? parsedWoa3d.locked }
+        : {}),
+      ...(replaceAsset?.hidden ?? parsedWoa3d.hidden !== undefined
+        ? { hidden: replaceAsset?.hidden ?? parsedWoa3d.hidden }
+        : {}),
+      ...(replaceAsset?.collection ?? parsedWoa3d.collection
+        ? { collection: replaceAsset?.collection ?? parsedWoa3d.collection }
+        : {}),
+      ...(parsedWoa3d.extensions ? { extensions: parsedWoa3d.extensions } : {}),
       metadata: {
+        ...(parsedWoa3d.metadata ?? {}),
         source: 'woa3d-import',
         originalFile: file.name,
       },
@@ -971,6 +1333,7 @@ export async function importLocalAssetFile(
 
   const blobKey = `${safeProjectId}/${assetId}`;
   await saveAssetBlob(blobKey, safeBuffer, mimeType);
+  const sha256 = await computeSha256Hex(safeBuffer);
 
   let dimensions: ModAsset['dimensions'];
   let triangleEstimate = 0;
@@ -978,6 +1341,7 @@ export async function importLocalAssetFile(
   let resolution: ModAsset['resolution'];
   let durationSeconds: number | undefined;
   let meshCount = 0;
+  let dependencies: string[] | undefined;
 
   if (spec.category === '3d-model') {
     const stats = await inspect3DBuffer(safeBuffer, spec.ext);
@@ -985,6 +1349,14 @@ export async function importLocalAssetFile(
     triangleEstimate = stats.triangleEstimate;
     extractedMaterials = stats.materials;
     meshCount = stats.meshCount;
+    if (spec.ext === 'gltf') {
+      const baseDir = targetPath.split('/').slice(0, -1).join('/');
+      dependencies = extractGltfAssetDependencies(
+        new TextDecoder().decode(safeBuffer),
+        baseDir,
+        new Set(existingPaths)
+      );
+    }
   } else if (spec.category === 'texture') {
     const blob = new Blob([safeBuffer], { type: mimeType });
     resolution = await inspectImageBlob(blob);
@@ -1005,6 +1377,8 @@ export async function importLocalAssetFile(
     isImported: true,
     format: spec.formatLabel,
     sizeBytes: safeBuffer.byteLength,
+    sha256,
+    ...(dependencies && dependencies.length > 0 ? { dependencies } : {}),
     triangleEstimate,
     dimensions,
     resolution,

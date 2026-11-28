@@ -19,6 +19,7 @@ import {
   NAMESPACED_ID_REGEX,
   SDK_CONFIG_FILE_PATHS,
   collectAllContentIds,
+  isUnsafeOsPathOrFileUrl,
   resolveProjectContents,
   validateAnimationConfig,
   validateArmor,
@@ -178,6 +179,9 @@ function suggestionForField(field: string): string {
   }
   if (field.startsWith('materials.')) {
     return t('val.sug.matList');
+  }
+  if (field.startsWith('customProperties')) {
+    return t('val.sug.customProperties');
   }
   return t('val.sug.default');
 }
@@ -1036,6 +1040,18 @@ export async function validateModProject(
                   targetRef: file.path,
                 });
               }
+            } else if (file.path === 'data/assets.json') {
+              if (!Array.isArray(parsed.assets)) {
+                pushIssue('error', 'INVALID_CONTENT_FILE_SCHEMA', 'data', {
+                  file: file.path,
+                  object: file.name,
+                  property: 'assets',
+                  problem: t('validator.invalidContentSchemaProblem', { path: file.path }),
+                  suggestion: t('validator.invalidContentSchemaSuggestion'),
+                  targetType: 'file',
+                  targetRef: file.path,
+                });
+              }
             }
           } catch (err) {
             pushIssue('error', 'INVALID_JSON_SYNTAX', 'data', {
@@ -1725,6 +1741,79 @@ export async function validateModProject(
     }
   };
 
+  const checkUnsafeOsPathsInValue = (
+    file: string,
+    objectLabel: string,
+    baseProperty: string,
+    val: unknown,
+    targetType: ValidationIssue['targetType'],
+    targetRef?: string,
+    seen = new Set<object>()
+  ) => {
+    if (typeof val === 'string') {
+      if (isUnsafeOsPathOrFileUrl(val)) {
+        pushIssue('error', 'EXTERNAL_ASSET_REFERENCE', 'security', {
+          file,
+          object: objectLabel,
+          property: baseProperty,
+          problem: t('validator.externalRefProblem', { ref: val.trim() }),
+          suggestion: t('validator.externalRefSuggestion'),
+          targetType,
+          targetRef,
+        });
+      }
+      return;
+    }
+    if (!val || typeof val !== 'object') return;
+    if (seen.has(val as object)) return;
+    seen.add(val as object);
+    if (Array.isArray(val)) {
+      val.forEach((item, idx) =>
+        checkUnsafeOsPathsInValue(
+          file,
+          objectLabel,
+          `${baseProperty}[${idx}]`,
+          item,
+          targetType,
+          targetRef,
+          seen
+        )
+      );
+      return;
+    }
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      checkUnsafeOsPathsInValue(
+        file,
+        objectLabel,
+        `${baseProperty}.${k}`,
+        v,
+        targetType,
+        targetRef,
+        seen
+      );
+    }
+  };
+
+  if (manifest.hubMetadata) {
+    checkUnsafeOsPathsInValue(
+      activeManifestFile,
+      manifest.name || manifest.modId,
+      'hubMetadata',
+      manifest.hubMetadata,
+      'manifest'
+    );
+  }
+  if (manifest.extensions) {
+    checkUnsafeOsPathsInValue(
+      activeManifestFile,
+      manifest.name || manifest.modId,
+      'extensions',
+      manifest.extensions,
+      'manifest'
+    );
+  }
+
   const pushContentValidation = (
     kind: ContentKind,
     entry: WoAContentBase,
@@ -1733,6 +1822,17 @@ export async function validateModProject(
     const file = CONTENT_FILE_PATHS[kind];
     const objectLabel = `${entry.name || t('common.unnamed')} (${entry.id || entry.uid})`;
     const targetRef = `${kind}:${entry.uid}`;
+
+    if (entry.extensions) {
+      checkUnsafeOsPathsInValue(
+        file,
+        objectLabel,
+        'extensions',
+        entry.extensions,
+        'content',
+        targetRef
+      );
+    }
 
     for (const fi of fieldIssues) {
       const isDuplicate =
@@ -1944,6 +2044,17 @@ export async function validateModProject(
     const objectLabel = `${entry.name || t('common.unnamed')} (${entry.id || entry.uid})`;
     const targetRef = `${kind}:${entry.uid}`;
 
+    if (entry.extensions) {
+      checkUnsafeOsPathsInValue(
+        file,
+        objectLabel,
+        'extensions',
+        entry.extensions,
+        'content',
+        targetRef
+      );
+    }
+
     for (const fi of fieldIssues) {
       const isDuplicate =
         fi.field === 'id' && (idIndex.get(entry.id.trim())?.length ?? 0) > 1;
@@ -2085,6 +2196,14 @@ export async function validateModProject(
           ref
         );
       }
+      checkUnsafeOsPathsInValue(
+        EXTENDED_CONFIG_FILE_PATHS.dialogue,
+        label,
+        `nodes[${idx}]`,
+        node,
+        'content',
+        ref
+      );
     });
     const dlgGraphIssues = validateDialogueTreeGraph(tree);
     for (const gi of dlgGraphIssues) {
@@ -2203,6 +2322,7 @@ export async function validateModProject(
     if (!sc) return;
     const label = `${entry.name || kindLabel} (${entry.id})`;
     const ref = `${contentKind}:${entry.uid}`;
+    checkUnsafeOsPathsInValue(file, label, 'spawnConfig', sc, 'content', ref);
 
     if (sc.enabled && sc.mode === 'relative_reference' && sc.referenceObjectId?.trim()) {
       checkNamespacedReference(
@@ -2350,6 +2470,16 @@ export async function validateModProject(
       });
     }
     prefab.nodes.forEach((node, idx) => {
+      if (node.modelPath?.trim()) {
+        checkAssetRef(
+          SDK_CONFIG_FILE_PATHS.prefab,
+          label,
+          `nodes[${idx}].modelPath`,
+          node.modelPath,
+          '3d-model',
+          ref
+        );
+      }
       if (node.texturePath?.trim()) {
         checkAssetRef(
           SDK_CONFIG_FILE_PATHS.prefab,
@@ -2504,6 +2634,32 @@ export async function validateModProject(
     const fieldIssues = validateModEventConfig(ev, manifest.modId, idIndex);
     const label = `${ev.name || 'Event'} (${ev.id || ev.uid})`;
     const ref = `event:${ev.uid}`;
+    if (ev.extensions) {
+      checkUnsafeOsPathsInValue(
+        SDK_CONFIG_FILE_PATHS.event,
+        label,
+        'extensions',
+        ev.extensions,
+        'sdk',
+        ref
+      );
+    }
+    checkUnsafeOsPathsInValue(
+      SDK_CONFIG_FILE_PATHS.event,
+      label,
+      'actions',
+      ev.actions,
+      'sdk',
+      ref
+    );
+    checkUnsafeOsPathsInValue(
+      SDK_CONFIG_FILE_PATHS.event,
+      label,
+      'conditionGroups',
+      ev.conditionGroups,
+      'sdk',
+      ref
+    );
 
     for (const fi of fieldIssues) {
       const isSecurity = fi.field === 'security' || fi.message.toLowerCase().includes('script');

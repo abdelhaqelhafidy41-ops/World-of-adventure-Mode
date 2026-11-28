@@ -43,6 +43,7 @@ interface StoredAssetBlob {
 }
 
 const memoryBlobFallback = new Map<string, { data: ArrayBuffer; mimeType: string }>();
+const memoryProjectsFallback = new Map<string, ModProject>();
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   language: DEFAULT_LANGUAGE,
@@ -126,10 +127,14 @@ export async function listProjects(): Promise<ModProject[]> {
     });
   } catch {
     try {
-      const raw = localStorage.getItem(LS_PROJECTS_FALLBACK);
-      rows = raw ? (JSON.parse(raw) as ModProject[]) : [];
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(LS_PROJECTS_FALLBACK);
+        rows = raw ? (JSON.parse(raw) as ModProject[]) : [];
+      } else {
+        rows = Array.from(memoryProjectsFallback.values());
+      }
     } catch {
-      rows = [];
+      rows = Array.from(memoryProjectsFallback.values());
     }
   }
 
@@ -178,10 +183,17 @@ export async function saveProject(project: ModProject): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    const existing = await listProjects();
-    const filtered = existing.filter((p) => p.id !== normalized.id);
-    filtered.unshift(normalized);
-    localStorage.setItem(LS_PROJECTS_FALLBACK, JSON.stringify(filtered));
+    memoryProjectsFallback.set(normalized.id, normalized);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const existing = await listProjects();
+        const filtered = existing.filter((p) => p.id !== normalized.id);
+        filtered.unshift(normalized);
+        localStorage.setItem(LS_PROJECTS_FALLBACK, JSON.stringify(filtered));
+      } catch {
+        // memoryProjectsFallback holds normalized safely
+      }
+    }
   }
 
   const adapter = getPlatformAdapter();

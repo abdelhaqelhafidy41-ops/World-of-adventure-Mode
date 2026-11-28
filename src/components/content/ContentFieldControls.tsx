@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Box,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wand2,
@@ -20,6 +21,8 @@ import {
 } from '@/src/i18n';
 import {
   ContentValidationIssue,
+  CustomPropertiesMap,
+  CustomPropertyValue,
   LootDropEntry,
   ModAsset,
   NpcDialogueLine,
@@ -830,5 +833,275 @@ export const ReferenceListEditor: React.FC<ReferenceListEditorProps> = ({
   );
 };
 
+interface CustomPropertiesEditorProps {
+  value?: CustomPropertiesMap;
+  issues?: ContentValidationIssue[];
+  onChange: (next: CustomPropertiesMap | undefined) => void;
+}
+
+type CustomPropType = 'string' | 'number' | 'boolean';
+
+export const CustomPropertiesEditor: React.FC<CustomPropertiesEditorProps> = ({
+  value,
+  issues = [],
+  onChange,
+}) => {
+  const { t } = useI18n();
+  const [newKey, setNewKey] = useState('');
+  const [newType, setNewType] = useState<CustomPropType>('string');
+  const [newVal, setNewVal] = useState('');
+
+  const entries = Object.entries(value ?? {});
+
+  const commitMap = (nextObj: Record<string, CustomPropertyValue>) => {
+    const keys = Object.keys(nextObj);
+    onChange(keys.length > 0 ? nextObj : undefined);
+  };
+
+  const handleAdd = () => {
+    const cleanKey = newKey.trim();
+    if (
+      !cleanKey ||
+      cleanKey === '__proto__' ||
+      cleanKey === 'constructor' ||
+      cleanKey === 'prototype'
+    ) {
+      return;
+    }
+    let parsed: CustomPropertyValue = newVal;
+    if (newType === 'number') {
+      const n = Number(newVal);
+      parsed = Number.isFinite(n) ? n : 0;
+    } else if (newType === 'boolean') {
+      parsed = newVal === 'true';
+    }
+    const next: Record<string, CustomPropertyValue> = Object.assign({}, value ?? {}, {
+      [cleanKey]: parsed,
+    });
+    commitMap(next);
+    setNewKey('');
+    setNewVal('');
+  };
+
+  const handleUpdateValue = (key: string, nextVal: CustomPropertyValue) => {
+    const next: Record<string, CustomPropertyValue> = Object.assign({}, value ?? {}, {
+      [key]: nextVal,
+    });
+    commitMap(next);
+  };
+
+  const handleChangeType = (key: string, targetType: CustomPropType) => {
+    const current = value?.[key];
+    let converted: CustomPropertyValue = '';
+    if (targetType === 'string') {
+      converted = String(current ?? '');
+    } else if (targetType === 'number') {
+      const n = Number(current);
+      converted = Number.isFinite(n) ? n : 0;
+    } else {
+      converted = Boolean(current);
+    }
+    handleUpdateValue(key, converted);
+  };
+
+  const handleRemove = (key: string) => {
+    const next: Record<string, CustomPropertyValue> = {};
+    for (const [k, v] of entries) {
+      if (k !== key) {
+        next[k] = v;
+      }
+    }
+    commitMap(next);
+  };
+
+  return (
+    <section className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="w-4 h-4 text-blue-500 shrink-0" />
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {t('content.customPropsTitle')}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t('content.customPropsHint')}
+            </p>
+          </div>
+        </div>
+        <span
+          dir="ltr"
+          className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300"
+        >
+          {entries.length}
+        </span>
+      </div>
+
+      {entries.length === 0 ? (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          {t('content.customPropsEmpty')}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {entries.map(([key, propVal]) => {
+            const propType: CustomPropType =
+              typeof propVal === 'number'
+                ? 'number'
+                : typeof propVal === 'boolean'
+                  ? 'boolean'
+                  : 'string';
+            const rowErr = findFieldError(issues, `customProperties.${key}`);
+            return (
+              <div
+                key={key}
+                className="p-2.5 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17] space-y-1.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-[minmax(120px,1fr)_105px_minmax(140px,1.3fr)_auto] gap-2 items-center">
+                  <span
+                    dir="ltr"
+                    className="px-2 py-1 text-xs font-mono rounded bg-white dark:bg-[#121823] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-200 truncate"
+                    title={key}
+                  >
+                    {key}
+                  </span>
+
+                  <select
+                    value={propType}
+                    onChange={(e) => handleChangeType(key, e.target.value as CustomPropType)}
+                    className="px-2 py-1.5 text-xs rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#121823] dark:text-slate-100"
+                  >
+                    <option value="string">{t('content.customPropsTypeString')}</option>
+                    <option value="number">{t('content.customPropsTypeNumber')}</option>
+                    <option value="boolean">{t('content.customPropsTypeBoolean')}</option>
+                  </select>
+
+                  {propType === 'boolean' ? (
+                    <select
+                      dir="ltr"
+                      value={propVal ? 'true' : 'false'}
+                      onChange={(e) => handleUpdateValue(key, e.target.value === 'true')}
+                      className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#121823] dark:text-slate-100"
+                    >
+                      <option value="true">true</option>
+                      <option value="false">false</option>
+                    </select>
+                  ) : propType === 'number' ? (
+                    <input
+                      dir="ltr"
+                      type="number"
+                      step="any"
+                      value={Number.isFinite(propVal as number) ? (propVal as number) : 0}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        handleUpdateValue(key, Number.isFinite(n) ? n : 0);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#121823] dark:text-slate-100"
+                    />
+                  ) : (
+                    <input
+                      dir="ltr"
+                      type="text"
+                      value={String(propVal ?? '')}
+                      onChange={(e) => handleUpdateValue(key, e.target.value)}
+                      className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#121823] dark:text-slate-100"
+                    />
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemove(key)}
+                    title={t('content.removeTooltip')}
+                    className="p-1.5 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10 justify-self-end"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {rowErr && (
+                  <div className="flex items-start gap-1 text-[11px] text-red-600 dark:text-red-400">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{rowErr}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(120px,1fr)_105px_minmax(140px,1.3fr)_auto] gap-2 items-center pt-1">
+        <input
+          dir="ltr"
+          type="text"
+          value={newKey}
+          onChange={(e) => setNewKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleAdd();
+            }
+          }}
+          placeholder={t('content.customPropsKeyPlaceholder')}
+          className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
+        />
+
+        <select
+          value={newType}
+          onChange={(e) => {
+            const nextT = e.target.value as CustomPropType;
+            setNewType(nextT);
+            if (nextT === 'boolean') setNewVal('true');
+            else if (nextT === 'number') setNewVal('0');
+            else setNewVal('');
+          }}
+          className="px-2 py-1.5 text-xs rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
+        >
+          <option value="string">{t('content.customPropsTypeString')}</option>
+          <option value="number">{t('content.customPropsTypeNumber')}</option>
+          <option value="boolean">{t('content.customPropsTypeBoolean')}</option>
+        </select>
+
+        {newType === 'boolean' ? (
+          <select
+            dir="ltr"
+            value={newVal === 'false' ? 'false' : 'true'}
+            onChange={(e) => setNewVal(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
+          >
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        ) : (
+          <input
+            dir="ltr"
+            type={newType === 'number' ? 'number' : 'text'}
+            step={newType === 'number' ? 'any' : undefined}
+            value={newVal}
+            onChange={(e) => setNewVal(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAdd();
+              }
+            }}
+            placeholder={t('content.customPropsValuePlaceholder')}
+            className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
+          />
+        )}
+
+        <button
+          type="button"
+          onClick={handleAdd}
+          disabled={!newKey.trim()}
+          className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-white dark:bg-white/10 hover:bg-slate-800 dark:hover:bg-white/15 disabled:opacity-50 whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          {t('content.customPropsAddBtn')}
+        </button>
+      </div>
+    </section>
+  );
+};
+
 export { WOA_BIOMES };
+
 

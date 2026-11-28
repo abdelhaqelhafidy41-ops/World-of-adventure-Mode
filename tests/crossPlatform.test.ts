@@ -31,8 +31,10 @@ import {
   validateSupportedGameVersion,
 } from '../src/core/api/woaModApiSpec';
 import {
+  computeSha256Hex,
   deriveAssetModCategoryFromContext,
   getAssetFormatSpec,
+  importLocalAssetFile,
   isSupportedAssetPath,
   normalizeAssetModCategory,
   parseAndValidateWoa3dContent,
@@ -43,6 +45,7 @@ import {
   createStarterSampleProject,
 } from '../src/core/project/modScaffolder';
 import {
+  diagnoseWoamodPackage,
   diagnoseWoamodSpawnArchive,
   exportModArchiveBlob,
   generateUniqueExportFilename,
@@ -57,10 +60,12 @@ import {
   cloneSpawnConfig,
   createDefaultArmor,
   createDefaultBuilding,
+  createDefaultDialogueTree,
   createDefaultItem,
   createDefaultModEvent,
   createDefaultMonster,
   createDefaultNpc,
+  createDefaultPrefab,
   createDefaultSpawnConfig,
   createDefaultSpawnLocation,
   createDefaultWeapon,
@@ -69,6 +74,11 @@ import {
   syncContentFilesInProject,
   validateContentSpawnConfig,
 } from '../src/core/content/contentRegistry';
+import {
+  getAssetBlobRecord,
+  listProjects,
+  saveProject,
+} from '../src/core/storage/modRepository';
 import {
   EVENT_ACTION_CATALOG,
   EVENT_CONDITION_CATALOG,
@@ -2359,4 +2369,733 @@ test('Multi-entity generic world spawn export covers all supported types and exc
     'spawn_armor_disabled'
   );
 });
+
+// ============================================================================
+// LOSSLESS MOD DATA, ASSET PRESERVATION & FINAL ACCEPTANCE SUITE
+// ============================================================================
+
+function makeMinimalValidPngBuffer(): ArrayBuffer {
+  // Valid 1x1 RGBA PNG
+  const bytes = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+  ]);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+function makeMinimalValidWavBuffer(): ArrayBuffer {
+  // Valid 44-byte PCM WAV header + 4 silent bytes
+  const buf = new ArrayBuffer(48);
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  bytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 40, true);
+  bytes.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  bytes.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt 
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 44100, true);
+  view.setUint32(28, 88200, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  bytes.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, 4, true);
+  return buf;
+}
+
+test('Backward v1 fallback and forward-compatible extensions/sceneState round-trip without prototype pollution', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.lossless_compat',
+    name: 'Lossless Compat Mod',
+    version: '1.2.0',
+    author: 'Tester',
+    description: 'Verifies backward v1 fallback and forward extensions preservation.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Weapons'],
+    templateId: 'weapon-pack',
+  });
+  const modId = baseProject.manifest.modId;
+  const db = resolveProjectContents(baseProject);
+  const weapon = db.weapons[0];
+  assert.ok(weapon);
+
+  // Attach future unknown fields across manifest, entity, spawnConfig, and .woa3d asset
+  baseProject.manifest.extensions = {
+    futureRuntimeFlag: true,
+    customLoadHints: { tier: 3, zoneTags: ['sky', 'ruin'] },
+  };
+  weapon.extensions = {
+    futureWeaponEffect: { elementalType: 'solar', intensity: 2.5 },
+  };
+  weapon.spawnConfig = {
+    ...createDefaultSpawnConfig('weapon'),
+    enabled: true,
+    extensions: { futureSpawnBehavior: 'pedestal_glow' },
+  };
+  weapon.spawnConfig.locations[0].extensions = { pedestalStyle: 'obsidian' };
+  weapon.spawnConfig.locations[0].conditions.extensions = { moonPhase: 'full' };
+
+  const modelAsset = baseProject.assets.find((a) => a.path === weapon.model);
+  assert.ok(modelAsset);
+  modelAsset.sceneState = {
+    revision: 2,
+    deletedNodeIds: [],
+    nodeSnapshots: {},
+    customGroups: [],
+    duplicatedNodes: [
+      {
+        id: 'dup_1',
+        sourceNodeId: 'mesh_0',
+        parentId: null,
+        name: 'Shadow Blade',
+        transform: {
+          position: { x: 1, y: 0, z: 0 },
+          rotation: { x: 0, y: 45, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        visible: true,
+        locked: false,
+        collection: 'HeroWeapons',
+      },
+    ],
+  };
+  modelAsset.locked = true;
+  modelAsset.collection = 'HeroWeapons';
+  modelAsset.extensions = { futureShaderHint: 'anisotropic_gold' };
+
+  const synced = syncContentFilesInProject(baseProject, { ...db, weapons: [weapon] });
+  const { blob } = await exportModArchiveBlob(synced, 'universal', { confirmWarnings: true });
+
+  // Verify v2 round-trip preserves all extensions, sceneState, locked, collection
+  const v2Imported = await importModFromFile(
+    new File([await blob.arrayBuffer()], 'compat_v2.woamod', { type: 'application/zip' })
+  );
+  assert.deepEqual(v2Imported.manifest.extensions, baseProject.manifest.extensions);
+  const v2Db = resolveProjectContents(v2Imported);
+  assert.deepEqual(v2Db.weapons[0].extensions, weapon.extensions);
+  assert.deepEqual(v2Db.weapons[0].spawnConfig?.extensions, weapon.spawnConfig.extensions);
+  assert.deepEqual(
+    v2Db.weapons[0].spawnConfig?.locations[0].extensions,
+    weapon.spawnConfig.locations[0].extensions
+  );
+  assert.deepEqual(
+    v2Db.weapons[0].spawnConfig?.locations[0].conditions.extensions,
+    weapon.spawnConfig.locations[0].conditions.extensions
+  );
+  const v2Model = v2Imported.assets.find((a) => a.path === weapon.model);
+  assert.ok(v2Model);
+  assert.deepEqual(v2Model.sceneState, modelAsset.sceneState);
+  assert.equal(v2Model.locked, true);
+  assert.equal(v2Model.collection, 'HeroWeapons');
+  assert.deepEqual(v2Model.extensions, modelAsset.extensions);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // Strip data/assets.json & downgrade mod.json to packageFormatVersion: 1 (simulate legacy v1 archive)
+  const v1Zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  v1Zip.remove('data/assets.json');
+  const legacyModJson = JSON.parse(await v1Zip.file('mod.json')!.async('string'));
+  legacyModJson.packageFormatVersion = 1;
+  legacyModJson.schemaVersion = 1;
+  delete legacyModJson.registries.assets;
+  v1Zip.file('mod.json', JSON.stringify(legacyModJson, null, 2));
+
+  const legacyPkgDiag = await diagnoseWoamodPackage(v1Zip);
+  assert.equal(legacyPkgDiag.valid, true);
+  assert.equal(legacyPkgDiag.assetCounts.hasAssetManifest, false);
+  assert.ok(legacyPkgDiag.warnings.some((w) => w.includes('data/assets.json')));
+
+  const legacyBlob = await v1Zip.generateAsync({ type: 'blob' });
+  const v1Imported = await importModFromFile(
+    new File([await legacyBlob.arrayBuffer()], 'legacy_v1.woamod', { type: 'application/zip' })
+  );
+  const v1Db = resolveProjectContents(v1Imported);
+  assert.equal(v1Db.weapons.length, 1);
+  assert.equal(v1Db.weapons[0].id, `${modId}:${weapon.id.split(':')[1]}`);
+  assert.ok(v1Imported.assets.some((a) => a.path === weapon.model));
+});
+
+test('Validation blocks OS paths in customProperties, extensions, and catches broken prefab nodes[].modelPath', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.custom_props_val',
+    name: 'Custom Props Validation Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies validation catches OS paths and broken prefab refs.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Items'],
+    templateId: 'complete-mod',
+  });
+  const modId = baseProject.manifest.modId;
+  const db = resolveProjectContents(baseProject);
+  const item = db.items[0];
+  assert.ok(item);
+
+  // Valid + invalid customProperties & extension
+  item.customProperties = {
+    fire_affinity: 42,
+    is_mythic: true,
+    lore_tag: 'ancient_relic',
+    leaked_os_path: 'C:\\Users\\Dev\\secret.glb',
+  };
+  item.extensions = {
+    nestedBadRef: 'file:///Users/dev/icon.png',
+  };
+
+  const brokenPrefab = createDefaultPrefab(modId, new Set());
+  brokenPrefab.nodes = [
+    {
+      id: 'pnode_missing',
+      name: 'Missing Mesh Node',
+      parentId: null,
+      type: 'Mesh',
+      modelPath: 'assets/models/does_not_exist_prefab.woa3d',
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      properties: {
+        color: '#ffffff',
+      },
+    },
+  ];
+
+  const brokenProject = syncContentFilesInProject(baseProject, {
+    ...db,
+    items: [item],
+    prefabs: [brokenPrefab],
+  });
+  const badReport = await validateModProject(brokenProject, [brokenProject], 'universal');
+  assert.ok(
+    badReport.issues.some((i) => i.severity === 'error' && i.property.includes('leaked_os_path')),
+    'Should reject Windows/OS path inside customProperties'
+  );
+  assert.ok(
+    badReport.issues.some(
+      (i) => i.severity === 'error' && i.code === 'EXTERNAL_ASSET_REFERENCE' && i.property.includes('nestedBadRef')
+    ),
+    'Should reject file:// URL inside extensions'
+  );
+  assert.ok(
+    badReport.issues.some(
+      (i) => i.severity === 'error' && i.code === 'BROKEN_ASSET_REFERENCE' && i.property === 'nodes[0].modelPath'
+    ),
+    'Should detect missing prefab node modelPath'
+  );
+
+  // Clean project & verify valid customProperties survive export/import cleanly
+  item.customProperties = {
+    fire_affinity: 42,
+    is_mythic: true,
+    lore_tag: 'ancient_relic',
+  };
+  delete item.extensions;
+  const cleanProject = syncContentFilesInProject(baseProject, {
+    ...db,
+    items: [item],
+    prefabs: [],
+  });
+  const cleanReport = await validateModProject(cleanProject, [cleanProject], 'universal');
+  assert.equal(cleanReport.errorCount, 0, JSON.stringify(cleanReport.issues));
+
+  const { blob, report } = await exportModArchiveBlob(cleanProject, 'universal', {
+    confirmWarnings: true,
+  });
+  assert.equal(report.success, true);
+  assert.ok((report.packageDiagnostics?.contentCounts.customPropertiesCount ?? 0) >= 3);
+
+  const reimported = await importModFromFile(
+    new File([await blob.arrayBuffer()], 'custom_props.woamod', { type: 'application/zip' })
+  );
+  const reimportedDb = resolveProjectContents(reimported);
+  assert.deepEqual(reimportedDb.items[0].customProperties, {
+    fire_affinity: 42,
+    is_mythic: true,
+    lore_tag: 'ancient_relic',
+  });
+});
+
+test('SHA-256 tamper detection flags modified binary asset bytes with same byte length', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.sha_tamper',
+    name: 'SHA Tamper Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies SHA-256 integrity checks catch tampered asset bytes.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Items'],
+    templateId: 'complete-mod',
+  });
+  const modId = baseProject.manifest.modId;
+  const pngFile = new File([makeMinimalValidPngBuffer()], 'relic_icon.png', { type: 'image/png' });
+  const importedAsset = await importLocalAssetFile(
+    baseProject.id,
+    pngFile,
+    baseProject.assets.map((a) => a.path)
+  );
+  baseProject.assets.push(importedAsset.asset);
+  baseProject.files.push(importedAsset.fileNode);
+
+  const db = resolveProjectContents(baseProject);
+  const item = db.items[0];
+  item.icon = importedAsset.asset.path;
+  const synced = syncContentFilesInProject(baseProject, { ...db, items: [item] });
+  const { blob } = await exportModArchiveBlob(synced, 'universal', { confirmWarnings: true });
+
+  // Flip 1 byte in the packaged PNG while preserving exact byte length
+  const tamperedZip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const origBytes = await tamperedZip.file(importedAsset.asset.path)!.async('uint8array');
+  const modifiedBytes = new Uint8Array(origBytes);
+  modifiedBytes[modifiedBytes.length - 1] ^= 0xff;
+  tamperedZip.file(importedAsset.asset.path, modifiedBytes);
+
+  const diag = await diagnoseWoamodPackage(tamperedZip);
+  assert.equal(diag.valid, false);
+  assert.equal(diag.assetCounts.hashMismatches, 1);
+  assert.ok(diag.errors.some((e) => e.includes('SHA-256 checksum mismatch')));
+
+  const tamperedBlob = await tamperedZip.generateAsync({ type: 'blob' });
+  await assert.rejects(
+    () =>
+      importModFromFile(
+        new File([tamperedBlob], `${modId}.woamod`, { type: 'application/zip' })
+      ),
+    /SHA-256 mismatch/
+  );
+});
+
+test('FINAL ACCEPTANCE TEST MOD: Full Save -> Reload -> Export -> Inspect -> Import -> Deep Equality across weapon, item, npc, 3d model, texture, icon, sound, spawn, event, dialogue, reward, condition, and custom property', async () => {
+  const baseProject = createModProject({
+    modId: 'com.acceptance.solaris_chronicle',
+    name: 'Solaris Chronicle Acceptance Mod',
+    version: '2.1.0',
+    author: 'QA Engineer',
+    description: 'End-to-end acceptance package containing all content, asset, spawn, dialogue, event, and custom property systems.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Weapons', 'Items', 'Quests', 'Entities'],
+    templateId: 'complete-mod',
+  });
+  const modId = baseProject.manifest.modId;
+  const existingPaths = baseProject.assets.map((a) => a.path);
+
+  // 1. Real Texture (.png), Icon (.png), and Sound (.wav) assets persisted via blob store
+  const textureImport = await importLocalAssetFile(
+    baseProject.id,
+    new File([makeMinimalValidPngBuffer()], 'solaris_blade_albedo.png', { type: 'image/png' }),
+    existingPaths
+  );
+  existingPaths.push(textureImport.asset.path);
+
+  const iconImport = await importLocalAssetFile(
+    baseProject.id,
+    new File([makeMinimalValidPngBuffer()], 'solaris_blade_icon.png', { type: 'image/png' }),
+    existingPaths
+  );
+  existingPaths.push(iconImport.asset.path);
+
+  const soundImport = await importLocalAssetFile(
+    baseProject.id,
+    new File([makeMinimalValidWavBuffer()], 'solaris_slash.wav', { type: 'audio/wav' }),
+    existingPaths
+  );
+  existingPaths.push(soundImport.asset.path);
+
+  baseProject.assets.push(textureImport.asset, iconImport.asset, soundImport.asset);
+  baseProject.files.push(textureImport.fileNode, iconImport.fileNode, soundImport.fileNode);
+
+  // 2. Customize 3D Model (.woa3d) with transform, material, pivot, collision, sceneState
+  const weaponModelAsset =
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'Weapon') ??
+    baseProject.assets.find((a) => a.type === '3d-model')!;
+  assert.ok(weaponModelAsset);
+  weaponModelAsset.transform = {
+    position: { x: 0.1, y: 0.5, z: -0.2 },
+    rotation: { x: 15, y: 45, z: 0 },
+    scale: { x: 1.15, y: 1.15, z: 1.15 },
+  };
+  weaponModelAsset.material = {
+    color: '#F59E0B',
+    accentColor: '#EA580C',
+    metalness: 0.85,
+    roughness: 0.22,
+    emissiveIntensity: 0.65,
+    wireframe: false,
+  };
+  weaponModelAsset.pivotMode = 'center';
+  weaponModelAsset.collision = {
+    shape: 'box',
+    scale: 1.25,
+    offsetY: 0.15,
+  };
+  weaponModelAsset.sceneState = {
+    revision: 3,
+    deletedNodeIds: [],
+    nodeSnapshots: {},
+    customGroups: [],
+    duplicatedNodes: [],
+    rootMirror: { x: false, y: false, z: false },
+  };
+  weaponModelAsset.locked = false;
+  weaponModelAsset.collection = 'AcceptanceWeapons';
+
+  const weaponModelNode = baseProject.files.find((f) => f.path === weaponModelAsset.path);
+  assert.ok(weaponModelNode);
+  weaponModelNode.content = serializeWoa3dAsset(weaponModelAsset);
+
+  const npcModelAsset =
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'NPC') ??
+    weaponModelAsset;
+
+  // 3. Author 1 Weapon (+ Spawn Location), 1 Item, 1 NPC, 1 Dialogue Tree, 1 Event (+ Condition + Reward), and Custom Properties
+  const customWeapon = createDefaultWeapon(
+    modId,
+    new Set(),
+    weaponModelAsset.path,
+    iconImport.asset.path,
+    soundImport.asset.path
+  );
+  customWeapon.id = `${modId}:solaris_greatsword`;
+  customWeapon.name = 'Solaris Greatsword';
+  customWeapon.description = 'A blazing relic forged under the desert sun.';
+  customWeapon.translations = {
+    name: { en: 'Solaris Greatsword', ar: 'سيف سولاريس العظيم' },
+    description: {
+      en: 'A blazing relic forged under the desert sun.',
+      ar: 'سيف أسطوري متوهج صُنع تحت شمس الصحراء.',
+    },
+  };
+  customWeapon.damage = 78;
+  customWeapon.attackSpeed = 1.35;
+  customWeapon.customProperties = {
+    arcane_tier: 5,
+    soulbound: true,
+    forged_by: 'solaris_smith',
+    albedo_texture_path: textureImport.asset.path,
+  };
+  customWeapon.spawnConfig = {
+    enabled: true,
+    mode: 'absolute',
+    referenceObjectId: '',
+    locations: [
+      createDefaultSpawnLocation(0, {
+        spawnId: 'solaris_shrine_pedestal',
+        label: 'Solaris Shrine Pedestal',
+        enabled: true,
+        position: { x: 256.5, y: 42.25, z: -128.75 },
+        rotation: { x: 5, y: 90, z: 0 },
+        scale: { x: 1.5, y: 1.5, z: 1.5 },
+        quantity: 2,
+        conditions: {
+          onNewWorld: true,
+          onWorldLoadIfUnspawned: true,
+          onChunkLoad: true,
+          onPlayerEnterArea: false,
+          enterAreaRadius: 18,
+          biomes: ['desert', 'sky_islands'],
+          timeOfDay: 'dawn',
+          weather: 'clear',
+          requiredQuestId: '',
+          worldCondition: 'solaris_awakened == true',
+          preventDuplicateOnChunkReload: true,
+        },
+      }),
+    ],
+    behavior: {
+      respawnEnabled: false,
+      respawnDelaySeconds: 180,
+      maxActiveInstances: 2,
+      pickupAvailable: true,
+      visualFloat: true,
+      visualRotate: true,
+    },
+  };
+
+  const customItem = createDefaultItem(modId, new Set(), iconImport.asset.path);
+  customItem.id = `${modId}:sunfire_ember`;
+  customItem.name = 'Sunfire Ember';
+  customItem.translations = {
+    name: { en: 'Sunfire Ember', ar: 'جمرة نار الشمس' },
+    description: { en: 'Radiant crafting catalyst.', ar: 'محفز تصنيع متوهج.' },
+  };
+  customItem.customProperties = {
+    alchemical_potency: 900,
+    consumable: false,
+  };
+
+  const customNpc = createDefaultNpc(modId, new Set(), npcModelAsset.path);
+  customNpc.id = `${modId}:archivist_kael`;
+  customNpc.name = 'Archivist Kael';
+  customNpc.translations = {
+    name: { en: 'Archivist Kael', ar: 'المؤرخ كيل' },
+    description: { en: 'Keeper of the Solaris Shrine.', ar: 'حارس معبد سولاريس.' },
+  };
+  customNpc.dialogue = [
+    {
+      id: 'kael_greeting',
+      speakerMood: 'quest',
+      text: 'The Solaris Greatsword awaits a worthy champion.',
+      textTranslations: {
+        en: 'The Solaris Greatsword awaits a worthy champion.',
+        ar: 'سيف سولاريس العظيم ينتظر بطلاً جديراً به.',
+      },
+    },
+  ];
+  customNpc.customProperties = {
+    faction_rank: 'elder',
+    immortal: true,
+  };
+
+  const customDialogue = createDefaultDialogueTree(modId, new Set(), customNpc.id);
+  customDialogue.id = `${modId}:kael_shrine_dialogue`;
+  customDialogue.name = 'Kael Shrine Dialogue';
+  customDialogue.nodes[0].text = 'Have you come to claim the Solaris Greatsword?';
+  customDialogue.nodes[0].textTranslations = {
+    en: 'Have you come to claim the Solaris Greatsword?',
+    ar: 'هل أتيت للمطالبة بسيف سولاريس العظيم؟',
+  };
+  customDialogue.nodes[0].choices = [
+    {
+      id: 'choice_claim',
+      label: 'I am ready.',
+      labelTranslations: { en: 'I am ready.', ar: 'أنا مستعد.' },
+      nextNodeId: '',
+    },
+  ];
+  customDialogue.customProperties = { dialogue_priority: 10 };
+
+  const customEvent = createDefaultModEvent(modId, new Set());
+  customEvent.id = `${modId}:grant_solaris_on_kael_talk`;
+  customEvent.name = 'Grant Solaris Greatsword';
+  customEvent.category = 'npc_dialogue';
+  customEvent.trigger = {
+    type: 'on_npc_talk',
+    targetMode: 'specific_id',
+    targetId: customNpc.id,
+  };
+  customEvent.conditionGroups = [
+    {
+      id: 'cg_1',
+      logic: 'and',
+      rules: [
+        {
+          id: 'cr_level',
+          field: 'player_level',
+          operator: '>=',
+          value: 3,
+        },
+      ],
+    },
+  ];
+  customEvent.actions = [
+    {
+      id: 'act_reward_sword',
+      type: 'give_weapon',
+      targetId: customWeapon.id,
+      quantity: 1,
+      equipAutomatically: true,
+    },
+    {
+      id: 'act_notify',
+      type: 'show_notification',
+      message: 'Solaris Greatsword bestowed!',
+      messageTranslations: {
+        en: 'Solaris Greatsword bestowed!',
+        ar: 'تم منحك سيف سولاريس العظيم!',
+      },
+    },
+  ];
+  customEvent.customProperties = { reward_tier: 'legendary' };
+
+  const authoredDb = {
+    ...resolveProjectContents(baseProject),
+    items: [customItem],
+    weapons: [customWeapon],
+    armor: [],
+    npcs: [customNpc],
+    monsters: [],
+    quests: [],
+    recipes: [],
+    buildings: [],
+    spawns: [],
+    dialogues: [customDialogue],
+    lootTables: [],
+    worldObjects: [],
+    animations: [],
+    audioCues: [],
+    materials: [],
+    prefabs: [],
+    aiBehaviors: [],
+    worldMaps: [],
+    proceduralRules: [],
+    visualLogicGraphs: [],
+    events: [customEvent],
+  };
+
+  // Sync project, save to repository, reload from repository (simulating Save -> Close -> Reopen)
+  const syncedWithTex = syncContentFilesInProject(baseProject, authoredDb);
+
+  const valReport = await validateModProject(syncedWithTex, [syncedWithTex], 'universal');
+  assert.equal(valReport.errorCount, 0, JSON.stringify(valReport.issues));
+
+  await saveProject(syncedWithTex);
+  const storedProjects = await listProjects();
+  const reloadedFromRepo = storedProjects.find((p) => p.id === syncedWithTex.id);
+  assert.ok(reloadedFromRepo, 'Saved project must reload from local repository');
+
+  // Drop in-memory contents cache to verify hydration from workspace files
+  const cleanReloaded: typeof reloadedFromRepo = JSON.parse(JSON.stringify(reloadedFromRepo));
+  delete (cleanReloaded as { contents?: unknown }).contents;
+  const hydratedAfterReload = syncContentFilesInProject(
+    cleanReloaded,
+    resolveProjectContents(cleanReloaded)
+  );
+  const postReloadReport = await validateModProject(
+    hydratedAfterReload,
+    [hydratedAfterReload],
+    'universal'
+  );
+  assert.equal(postReloadReport.errorCount, 0, JSON.stringify(postReloadReport.issues));
+
+  // Export .woamod
+  let exportResult: Awaited<ReturnType<typeof exportModArchiveBlob>>;
+  try {
+    exportResult = await exportModArchiveBlob(hydratedAfterReload, 'universal', {
+      confirmWarnings: true,
+    });
+  } catch (err) {
+    const blockedReport = (err as { report?: { diagnostics?: unknown; pipelineSteps?: unknown } }).report;
+    assert.fail(
+      `exportModArchiveBlob blocked: ${err instanceof Error ? err.message : String(err)} | diagnostics=${JSON.stringify(blockedReport?.diagnostics ?? null)}`
+    );
+  }
+  const { blob, report } = exportResult;
+  assert.equal(report.success, true);
+  assert.ok(report.packageDiagnostics);
+  assert.equal(report.packageDiagnostics.valid, true);
+  assert.equal(report.packageDiagnostics.contentCounts.weapons, 1);
+  assert.equal(report.packageDiagnostics.contentCounts.items, 1);
+  assert.equal(report.packageDiagnostics.contentCounts.npcs, 1);
+  assert.equal(report.packageDiagnostics.contentCounts.dialogues, 1);
+  assert.equal(report.packageDiagnostics.contentCounts.events, 1);
+  assert.equal(report.packageDiagnostics.contentCounts.activeWorldSpawns, 1);
+  assert.ok(report.packageDiagnostics.contentCounts.customPropertiesCount >= 8);
+  assert.equal(report.packageDiagnostics.assetCounts.hasAssetManifest, true);
+  assert.equal(report.packageDiagnostics.assetCounts.hashMismatches, 0);
+  assert.ok(report.packageDiagnostics.assetCounts.hashesVerified >= 4);
+  assert.equal(report.packageDiagnostics.leakedOsPaths.length, 0);
+
+  // Inspect raw archive contents + verify every SHA-256 hash in data/assets.json
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const assetsManifest = JSON.parse(await zip.file('data/assets.json')!.async('string'));
+  assert.ok(Array.isArray(assetsManifest.assets) && assetsManifest.assets.length >= 4);
+  for (const manifestEntry of assetsManifest.assets) {
+    const rawZipFile = zip.file(manifestEntry.path);
+    assert.ok(rawZipFile, `Packaged archive missing ${manifestEntry.path}`);
+    const zipBytes = await rawZipFile.async('uint8array');
+    const actualSha = await computeSha256Hex(zipBytes);
+    assert.equal(actualSha, manifestEntry.hash, `SHA-256 mismatch for ${manifestEntry.path}`);
+    assert.equal(zipBytes.byteLength, manifestEntry.sizeBytes);
+  }
+
+  const locEn = JSON.parse(await zip.file('localization/en.json')!.async('string'));
+  const locAr = JSON.parse(await zip.file('localization/ar.json')!.async('string'));
+  assert.equal(locEn.strings['weapon.solaris_greatsword.name'], 'Solaris Greatsword');
+  assert.equal(locAr.strings['weapon.solaris_greatsword.name'], 'سيف سولاريس العظيم');
+  assert.equal(
+    locAr.strings[`dialogue.kael_shrine_dialogue.node.${customDialogue.nodes[0].id}.choice.0`],
+    'أنا مستعد.'
+  );
+  assert.equal(
+    locAr.strings['event.grant_solaris_on_kael_talk.action.1.message'],
+    'تم منحك سيف سولاريس العظيم!'
+  );
+
+  // Import .woamod and perform Deep Equality comparison
+  const importedProject = await importModFromFile(
+    new File([await blob.arrayBuffer()], 'solaris_chronicle.woamod', { type: 'application/zip' })
+  );
+  const importedDb = resolveProjectContents(importedProject);
+
+  assert.equal(importedProject.manifest.modId, modId);
+  assert.equal(importedProject.manifest.version, '2.1.0');
+  assert.equal(importedDb.weapons.length, 1);
+  assert.equal(importedDb.items.length, 1);
+  assert.equal(importedDb.npcs.length, 1);
+  assert.equal(importedDb.dialogues?.length, 1);
+  assert.equal(importedDb.events?.length, 1);
+
+  const reWeapon = importedDb.weapons[0];
+  assert.equal(reWeapon.id, customWeapon.id);
+  assert.equal(reWeapon.damage, 78);
+  assert.equal(reWeapon.attackSpeed, 1.35);
+  assert.deepEqual(reWeapon.translations, customWeapon.translations);
+  assert.deepEqual(reWeapon.customProperties, customWeapon.customProperties);
+  assert.deepEqual(reWeapon.spawnConfig, customWeapon.spawnConfig);
+
+  const reItem = importedDb.items[0];
+  assert.equal(reItem.id, customItem.id);
+  assert.deepEqual(reItem.translations, customItem.translations);
+  assert.deepEqual(reItem.customProperties, customItem.customProperties);
+
+  const stripExportLocalized = <T>(val: T): T => {
+    if (Array.isArray(val)) return val.map(stripExportLocalized) as unknown as T;
+    if (val && typeof val === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (k === 'localized') continue;
+        out[k] = stripExportLocalized(v);
+      }
+      return out as T;
+    }
+    return val;
+  };
+
+  const reNpc = importedDb.npcs[0];
+  assert.equal(reNpc.id, customNpc.id);
+  assert.deepEqual(reNpc.translations, customNpc.translations);
+  assert.deepEqual(stripExportLocalized(reNpc.dialogue), customNpc.dialogue);
+  assert.deepEqual(reNpc.customProperties, customNpc.customProperties);
+
+  const reDialogue = importedDb.dialogues![0];
+  assert.equal(reDialogue.id, customDialogue.id);
+  assert.equal(reDialogue.npcId, customNpc.id);
+  assert.deepEqual(stripExportLocalized(reDialogue.nodes), customDialogue.nodes);
+  assert.deepEqual(reDialogue.customProperties, customDialogue.customProperties);
+
+  const reEvent = importedDb.events![0];
+  assert.equal(reEvent.id, customEvent.id);
+  assert.deepEqual(reEvent.trigger, customEvent.trigger);
+  assert.deepEqual(reEvent.conditionGroups, customEvent.conditionGroups);
+  assert.deepEqual(stripExportLocalized(reEvent.actions), customEvent.actions);
+  assert.deepEqual(reEvent.customProperties, customEvent.customProperties);
+
+  // Verify restored 3D model, texture, icon, and sound assets + blobs
+  const reModelAsset = importedProject.assets.find((a) => a.path === weaponModelAsset.path);
+  assert.ok(reModelAsset);
+  assert.deepEqual(reModelAsset.transform, weaponModelAsset.transform);
+  assert.deepEqual(reModelAsset.material, weaponModelAsset.material);
+  assert.equal(reModelAsset.pivotMode, 'center');
+  assert.deepEqual(reModelAsset.collision, weaponModelAsset.collision);
+  assert.deepEqual(reModelAsset.sceneState, weaponModelAsset.sceneState);
+  assert.equal(reModelAsset.collection, 'AcceptanceWeapons');
+
+  const reTextureAsset = importedProject.assets.find((a) => a.path === textureImport.asset.path);
+  const reIconAsset = importedProject.assets.find((a) => a.path === iconImport.asset.path);
+  const reSoundAsset = importedProject.assets.find(
+    (a) => a.type === 'audio' && a.originalFileName === soundImport.asset.originalFileName
+  );
+  assert.ok(reTextureAsset?.blobKey && (await getAssetBlobRecord(reTextureAsset.blobKey)));
+  assert.ok(reIconAsset?.blobKey && (await getAssetBlobRecord(reIconAsset.blobKey)));
+  assert.ok(reSoundAsset?.blobKey && (await getAssetBlobRecord(reSoundAsset.blobKey)));
+});
+
+
 

@@ -37,6 +37,7 @@ import {
 } from '@/src/components/content/ExtendedConfigForms';
 import {
   AssetReferenceField,
+  CustomPropertiesEditor,
   DialogueListEditor,
   FieldShell,
   findFieldError,
@@ -509,7 +510,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.items.find((e) => e.uid === uid);
       if (!src) return;
       const clone: ItemDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
@@ -523,12 +524,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.weapons.find((e) => e.uid === uid);
       if (!src) return;
       const clone: WeaponDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        projectile: { ...src.projectile },
         spawnConfig: cloneSpawnConfig(src.spawnConfig),
         updatedAt: now,
       };
@@ -538,7 +538,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.armor.find((e) => e.uid === uid);
       if (!src) return;
       const clone: ArmorDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
@@ -552,17 +552,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.npcs.find((e) => e.uid === uid);
       if (!src) return;
       const clone: NpcDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        dialogue: src.dialogue.map((d) => ({
-          ...d,
-          textTranslations: d.textTranslations ? { ...d.textTranslations } : undefined,
-        })),
-        loot: src.loot.map((l) => ({ ...l })),
-        questReferences: [...src.questReferences],
         spawnConfig: cloneSpawnConfig(src.spawnConfig),
         updatedAt: now,
       };
@@ -572,16 +566,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.monsters.find((e) => e.uid === uid);
       if (!src) return;
       const clone: MonsterDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        loot: src.loot.map((l) => ({ ...l })),
-        spawnRules: {
-          ...src.spawnRules,
-          biomes: [...src.spawnRules.biomes],
-        },
         spawnConfig: cloneSpawnConfig(src.spawnConfig),
         updatedAt: now,
       };
@@ -594,28 +583,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.quests.find((e) => e.uid === uid);
       if (!src) return;
       const clone: QuestDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        objectives: src.objectives.map((o) => ({
-          ...o,
-          summaryTranslations: o.summaryTranslations ? { ...o.summaryTranslations } : undefined,
-          location: o.location ? { ...o.location } : undefined,
-        })),
-        rewards: {
-          ...src.rewards,
-          items: src.rewards.items.map((ri) => ({ ...ri })),
-        },
-        dialogue: src.dialogue.map((d) => ({
-          ...d,
-          textTranslations: d.textTranslations ? { ...d.textTranslations } : undefined,
-        })),
-        chain: {
-          ...src.chain,
-          prerequisiteQuestIds: [...src.chain.prerequisiteQuestIds],
-        },
         updatedAt: now,
       };
       onUpdateContents({ ...contents, quests: [...contents.quests, clone] });
@@ -624,12 +596,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.recipes.find((e) => e.uid === uid);
       if (!src) return;
       const clone: CraftingRecipeDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        ingredients: src.ingredients.map((i) => ({ ...i })),
         updatedAt: now,
       };
       onUpdateContents({ ...contents, recipes: [...contents.recipes, clone] });
@@ -638,30 +609,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.buildings.find((e) => e.uid === uid);
       if (!src) return;
       const clone: BuildingDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        footprint: { ...src.footprint },
-        pieces: src.pieces.map((p) => ({
-          ...p,
-          position: { ...p.position },
-          rotationDeg: { ...p.rotationDeg },
-        })),
-        materials: src.materials.map((m) => ({ ...m })),
-        placementPoints: src.placementPoints.map((pp) => ({
-          ...pp,
-          position: { ...pp.position },
-        })),
-        collision: { ...src.collision },
-        doors: src.doors.map((d) => ({ ...d, position: { ...d.position } })),
-        windows: src.windows.map((w) => ({ ...w, position: { ...w.position } })),
-        interactiveObjects: src.interactiveObjects.map((io) => ({
-          ...io,
-          promptTranslations: io.promptTranslations ? { ...io.promptTranslations } : undefined,
-          position: { ...io.position },
-        })),
         spawnConfig: cloneSpawnConfig(src.spawnConfig),
         updatedAt: now,
       };
@@ -674,16 +626,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = contents.spawns.find((e) => e.uid === uid);
       if (!src) return;
       const clone: SpawnDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        spawnPoints: src.spawnPoints.map((sp) => ({ ...sp })),
-        conditions: { ...src.conditions },
-        biomes: [...src.biomes],
-        population: { ...src.population },
-        respawn: { ...src.respawn },
         updatedAt: now,
       };
       onUpdateContents({ ...contents, spawns: [...contents.spawns, clone] });
@@ -692,7 +639,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.animations ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: AnimationConfigEntry = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
@@ -708,7 +655,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.audioCues ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: AudioConfigEntry = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
@@ -724,12 +671,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.materials ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: MaterialConfigEntry = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        uvTiling: { ...src.uvTiling },
         updatedAt: now,
       };
       onUpdateContents({
@@ -741,12 +687,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.lootTables ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: LootTableDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        entries: src.entries.map((d) => ({ ...d })),
         updatedAt: now,
       };
       onUpdateContents({
@@ -758,19 +703,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.dialogues ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: DialogueTreeDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        nodes: src.nodes.map((n) => ({
-          ...n,
-          textTranslations: n.textTranslations ? { ...n.textTranslations } : undefined,
-          choices: n.choices.map((c) => ({
-            ...c,
-            labelTranslations: c.labelTranslations ? { ...c.labelTranslations } : undefined,
-          })),
-        })),
         updatedAt: now,
       };
       onUpdateContents({
@@ -782,14 +719,11 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       const src = (contents.worldObjects ?? []).find((e) => e.uid === uid);
       if (!src) return;
       const clone: WorldObjectDefinition = {
-        ...src,
+        ...structuredClone(src),
         uid: nextUid,
         id: ensureUniqueId(modId, `${src.name}_copy`, allIdSet),
         name: `${src.name} ${copySuffix}`,
         translations: cloneTranslations(src.translations),
-        promptTranslations: src.promptTranslations ? { ...src.promptTranslations } : undefined,
-        position: { ...src.position },
-        rotationDeg: { ...src.rotationDeg },
         spawnConfig: cloneSpawnConfig(src.spawnConfig),
         updatedAt: now,
       };
@@ -1066,6 +1000,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       name: string;
       description: string;
       translations: WoAContentBase['translations'];
+      customProperties: WoAContentBase['customProperties'];
     }>
   ) => {
     if (activeKind === 'item') patchItem(uid, patch);
@@ -2584,6 +2519,15 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
                         onPreviewAssetIn3D={onPreviewAssetIn3D}
                       />
                     )}
+
+                    {/* CUSTOM PROPERTIES SECTION (All Content Definitions) */}
+                    <CustomPropertiesEditor
+                      value={activeEntry.customProperties}
+                      issues={activeIssues}
+                      onChange={(customProperties) =>
+                        patchActiveBase(activeEntry.uid, { customProperties })
+                      }
+                    />
 
                     {/* WORLD SPAWNING SECTION (Supported Content Definitions) */}
                     {(activeKind === 'item' ||

@@ -6,6 +6,7 @@ import {
   computeSha256Hex,
   importLocalAssetFile,
   parseAndValidateWoa3dContent,
+  serializeWoa3dAsset,
 } from '../src/core/assets/assetPipeline';
 import { createModProject } from '../src/core/project/modScaffolder';
 import {
@@ -16,9 +17,11 @@ import {
   verifyExportedWoamodArchive,
 } from '../src/core/builder/modBuilder';
 import {
+  createDefaultBuilding,
   createDefaultDialogueTree,
   createDefaultItem,
   createDefaultModEvent,
+  createDefaultMonster,
   createDefaultNpc,
   createDefaultQuest,
   createDefaultSpawnConfig,
@@ -29,7 +32,7 @@ import {
 import { createPrefabFromAsset } from '../src/core/prefab/prefabService';
 import { getAssetBlobRecord, listProjects, saveProject } from '../src/core/storage/modRepository';
 import { validateModProject } from '../src/core/validation/modValidator';
-import type { ModAsset, SceneEditorState, SceneHierarchyNode } from '../src/types/mod';
+import type { ModAsset, ModFileNode, SceneEditorState, SceneHierarchyNode } from '../src/types/mod';
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -645,3 +648,453 @@ test('Validation Gate blocks export on broken asset refs, OS path leaks, and tam
     /integrity|SHA-256|mismatch/i
   );
 });
+
+test('Canonical multi-entity packaging & validation: zero generic "data" categories, active-only data files, semantic .woa3d alignment & round-trip', async () => {
+  const modId = `com.adventureforge.canonical_${Date.now().toString(36)}`;
+  const now = new Date().toISOString();
+  const baseProject = createModProject({
+    modId,
+    name: 'Frontier Arsenal & Outpost',
+    nameAr: 'ترسانة الحدود والمخفر',
+    version: '1.3.0',
+    author: 'AdventureForge QA',
+    description: 'Verifies canonical semantic contentType, .woa3d ownership, and active-only data packaging.',
+    descriptionAr: 'التحقق من التصنيفات الدلالية القياسية وتغليف الحزمة.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Weapons', 'Entities', 'Items', 'Quests', 'Audio'],
+  });
+
+  // Helper to create semantic .woa3d asset + file node
+  const createSemanticWoa3d = (opts: {
+    id: string;
+    name: string;
+    path: string;
+    preset: ModAsset['preset'];
+    modCategory: ModAsset['modCategory'];
+    contentType: NonNullable<ModAsset['contentType']>;
+  }): { asset: ModAsset; fileNode: ModFileNode } => {
+    const baseModel = baseProject.assets[0];
+    const asset: ModAsset = {
+      ...baseModel,
+      id: opts.id,
+      name: opts.name,
+      path: opts.path,
+      format: 'woa3d',
+      type: '3d-model',
+      preset: opts.preset,
+      modCategory: opts.modCategory,
+      contentType: opts.contentType,
+      isImported: true,
+      updatedAt: now,
+    };
+    const content = serializeWoa3dAsset({
+      id: asset.id,
+      name: asset.name,
+      path: asset.path,
+      format: 'woa3d',
+      preset: asset.preset,
+      modCategory: asset.modCategory,
+      contentType: asset.contentType,
+      pivotMode: asset.pivotMode,
+      collision: asset.collision,
+      transform: asset.transform,
+      material: asset.material,
+    });
+    const fileNode: ModFileNode = {
+      id: `file_${opts.id}`,
+      name: opts.path.split('/').pop() ?? `${opts.id}.woa3d`,
+      path: opts.path,
+      parentPath: 'assets/models',
+      type: 'asset-3d',
+      assetId: opts.id,
+      content,
+      updatedAt: now,
+    };
+    return { asset, fileNode };
+  };
+
+  const saberModel = createSemanticWoa3d({
+    id: 'asset_aetherfang_saber',
+    name: 'Aetherfang Saber',
+    path: 'assets/models/aetherfang_saber.woa3d',
+    preset: 'relic-sword',
+    modCategory: 'Weapon',
+    contentType: 'weapon',
+  });
+  const npcModel = createSemanticWoa3d({
+    id: 'asset_captain_soren',
+    name: 'Captain Soren',
+    path: 'assets/models/captain_soren.woa3d',
+    preset: 'clockwork-sentinel',
+    modCategory: 'NPC',
+    contentType: 'npc',
+  });
+  const monsterModel = createSemanticWoa3d({
+    id: 'asset_ironbound_stalker',
+    name: 'Ironbound Stalker',
+    path: 'assets/models/ironbound_stalker.woa3d',
+    preset: 'clockwork-sentinel',
+    modCategory: 'Monster',
+    contentType: 'monster',
+  });
+  const buildingModel = createSemanticWoa3d({
+    id: 'asset_signal_beacon_tower',
+    name: 'Signal Beacon Tower',
+    path: 'assets/models/signal_beacon_tower.woa3d',
+    preset: 'beacon-pedestal',
+    modCategory: 'Building',
+    contentType: 'building',
+  });
+
+  // Textures & Audio
+  const existingPaths = [
+    ...baseProject.files.map((f) => f.path),
+    saberModel.fileNode.path,
+    npcModel.fileNode.path,
+    monsterModel.fileNode.path,
+    buildingModel.fileNode.path,
+  ];
+  const weaponIconImport = await importLocalAssetFile(
+    modId,
+    new File([toArrayBuffer(PNG_1X1_BYTES)], 'aetherfang_icon.png', { type: 'image/png' }),
+    existingPaths
+  );
+  const saberWavImport = await importLocalAssetFile(
+    modId,
+    new File([toArrayBuffer(createMinimalWavBytes())], 'aetherfang_swing.wav', { type: 'audio/wav' }),
+    [...existingPaths, weaponIconImport.fileNode.path]
+  );
+
+  // Replace scaffolded weapon/files with clean multi-entity dataset (and keep armor/recipes empty!)
+  const existingIds = new Set<string>();
+
+  const saberWeapon = createDefaultWeapon(
+    modId,
+    existingIds,
+    saberModel.asset.path,
+    weaponIconImport.asset.path,
+    saberWavImport.asset.path
+  );
+  saberWeapon.id = `${modId}:aetherfang_saber`;
+  existingIds.add(saberWeapon.id);
+  saberWeapon.name = 'Aetherfang Saber';
+  saberWeapon.translations = { name: { en: 'Aetherfang Saber', ar: 'سيف ناب الأثير' } };
+  saberWeapon.spawnConfig = createDefaultSpawnConfig(
+    'weapon',
+    { x: 2, y: 6, z: 3 },
+    { x: 0, y: 45, z: 0 },
+    { x: 1, y: 1, z: 1 },
+    true
+  );
+  saberWeapon.customProperties = { arcTier: 4 };
+
+  const captainSoren = createDefaultNpc(modId, existingIds, npcModel.asset.path);
+  captainSoren.id = `${modId}:captain_soren`;
+  existingIds.add(captainSoren.id);
+  captainSoren.name = 'Captain Soren';
+  captainSoren.translations = { name: { en: 'Captain Soren', ar: 'القائد سورين' } };
+
+  const stalkerMonster = createDefaultMonster(modId, existingIds, monsterModel.asset.path);
+  stalkerMonster.id = `${modId}:ironbound_stalker`;
+  existingIds.add(stalkerMonster.id);
+  stalkerMonster.name = 'Ironbound Stalker';
+  stalkerMonster.translations = { name: { en: 'Ironbound Stalker', ar: 'المطارد الحديدي' } };
+
+  const beaconTower = createDefaultBuilding(modId, existingIds, buildingModel.asset.path);
+  beaconTower.id = `${modId}:signal_beacon_tower`;
+  existingIds.add(beaconTower.id);
+  beaconTower.name = 'Signal Beacon Tower';
+  beaconTower.translations = { name: { en: 'Signal Beacon Tower', ar: 'برج إشارة المنارة' } };
+
+  const sorenDialogue = createDefaultDialogueTree(modId, existingIds, captainSoren.id);
+  sorenDialogue.id = `${modId}:soren_briefing`;
+  existingIds.add(sorenDialogue.id);
+  sorenDialogue.nodes = [
+    {
+      id: 'dlg_soren_1',
+      speakerName: captainSoren.name,
+      speakerNpcId: captainSoren.id,
+      mood: 'quest',
+      text: 'The beacon must be lit before dusk.',
+      textTranslations: {
+        en: 'The beacon must be lit before dusk.',
+        ar: 'يجب إشعال المنارة قبل الغسق.',
+      },
+      questTriggerId: `${modId}:ignite_signal_beacon`,
+      choices: [],
+    },
+  ];
+  sorenDialogue.rootNodeId = 'dlg_soren_1';
+
+  const beaconQuest = createDefaultQuest(modId, existingIds, captainSoren.id, saberWeapon.id);
+  beaconQuest.id = `${modId}:ignite_signal_beacon`;
+  existingIds.add(beaconQuest.id);
+  beaconQuest.name = 'Ignite the Signal Beacon';
+  beaconQuest.objectives = [
+    {
+      id: 'obj_defeat_stalker',
+      type: 'kill',
+      summary: 'Defeat the Ironbound Stalker',
+      targetId: stalkerMonster.id,
+      requiredCount: 1,
+      consumeOnComplete: false,
+    },
+  ];
+  beaconQuest.rewards = {
+    xp: 600,
+    gold: 200,
+    reputationFaction: 'woa:factions/frontier_watch',
+    reputationAmount: 50,
+    items: [{ id: 'rew_saber', itemId: saberWeapon.id, quantity: 1 }],
+  };
+
+  const contents = resolveProjectContents(baseProject);
+  contents.weapons = [saberWeapon];
+  contents.items = [];
+  contents.armor = [];
+  contents.npcs = [captainSoren];
+  contents.monsters = [stalkerMonster];
+  contents.buildings = [beaconTower];
+  contents.recipes = [];
+  contents.dialogues = [sorenDialogue];
+  contents.quests = [beaconQuest];
+  contents.spawns = [];
+
+  const worldStartEvent = createDefaultModEvent(modId, existingIds, contents);
+  worldStartEvent.id = `${modId}:on_new_world_created`;
+  existingIds.add(worldStartEvent.id);
+  worldStartEvent.name = 'Grant Frontier Kit on World Start';
+  worldStartEvent.trigger = { type: 'on_new_world_created', targetMode: 'any' };
+  worldStartEvent.actions = [
+    {
+      id: 'act_grant_saber',
+      type: 'give_weapon',
+      targetId: saberWeapon.id,
+      quantity: 1,
+      equipAutomatically: true,
+    },
+  ];
+  contents.events = [worldStartEvent];
+
+  const nonModelStarterFiles = baseProject.files
+    .filter((f) => !f.path.startsWith('assets/models/'))
+    .map((f) =>
+      f.path === 'scripts/main.ts'
+        ? {
+            ...f,
+            content: (f.content ?? '').replace(
+              /assets\/models\/relic_broadsword\.woa3d/g,
+              saberModel.asset.path
+            ),
+          }
+        : f
+    );
+  const project = syncContentFilesInProject(
+    {
+      ...baseProject,
+      assets: [
+        saberModel.asset,
+        npcModel.asset,
+        monsterModel.asset,
+        buildingModel.asset,
+        weaponIconImport.asset,
+        saberWavImport.asset,
+      ],
+      files: [
+        ...nonModelStarterFiles,
+        saberModel.fileNode,
+        npcModel.fileNode,
+        monsterModel.fileNode,
+        buildingModel.fileNode,
+        weaponIconImport.fileNode,
+        saberWavImport.fileNode,
+      ],
+    },
+    contents
+  );
+
+  // 1) Validator must pass with 0 errors (no INVALID_ASSET_CATEGORY / wrong_category)
+  const validation = await validateModProject(project, [project], 'universal');
+  assert.equal(
+    validation.errorCount,
+    0,
+    JSON.stringify(validation.issues.filter((i) => i.severity === 'error'), null, 2)
+  );
+  assert.equal(
+    validation.issues.some((i) => i.code === 'INVALID_ASSET_CATEGORY'),
+    false
+  );
+
+  // 2) Export .woamod & inspect package diagnostics + ZIP structure
+  const exported = await exportModArchiveBlob(project, 'universal', { confirmWarnings: true });
+  assert.equal(exported.report.success, true);
+  assert.equal(exported.report.packageDiagnostics?.valid, true);
+  assert.deepEqual(exported.report.packageDiagnostics?.errors ?? [], []);
+
+  const zipBytes = new Uint8Array(await exported.blob.arrayBuffer());
+  const diag = await diagnoseWoamodPackage(zipBytes);
+  assert.equal(diag.valid, true, JSON.stringify(diag.errors));
+  assert.deepEqual(diag.errors, []);
+
+  const zip = await JSZip.loadAsync(zipBytes);
+  const zipPaths = Object.keys(zip.files).filter((p) => !zip.files[p].dir);
+
+  // Active data files present; empty collections (armor, items, recipes, spawns) omitted
+  assert.ok(zip.file('data/weapons.json'));
+  assert.ok(zip.file('data/npcs.json'));
+  assert.ok(zip.file('data/characters.json'));
+  assert.ok(zip.file('data/monsters.json'));
+  assert.ok(zip.file('data/creatures.json'));
+  assert.ok(zip.file('data/buildings.json'));
+  assert.ok(zip.file('data/dialogues.json'));
+  assert.ok(zip.file('data/quests.json'));
+  assert.ok(zip.file('data/events.json'));
+  assert.ok(zip.file('data/spawns.json'), 'Active weapon spawnConfig must emit data/spawns.json');
+  assert.ok(zip.file('data/registry.json'));
+  assert.ok(zip.file('data/assets.json'));
+  assert.equal(zip.file('data/armor.json'), null, 'Empty armor.json must be omitted');
+  assert.equal(zip.file('data/recipes.json'), null, 'Empty recipes.json must be omitted');
+  assert.equal(zip.file('data/items.json'), null, 'Empty items.json must be omitted');
+
+  // Verify mod.json.registries & registry.json metadata & zero generic "data" categories
+  const modJson = JSON.parse(await zip.file('mod.json')!.async('string')) as {
+    registries?: Record<string, string>;
+    content?: Array<{ id: string; contentType: string; dataFile: string }>;
+  };
+  assert.ok(modJson.registries && typeof modJson.registries === 'object');
+  const registryFileValues = Object.values(modJson.registries!);
+  assert.ok(registryFileValues.includes('data/weapons.json'));
+  assert.ok(registryFileValues.includes('data/npcs.json'));
+  assert.ok(registryFileValues.includes('data/monsters.json'));
+  assert.ok(registryFileValues.includes('data/buildings.json'));
+  assert.equal(registryFileValues.includes('data/armor.json'), false);
+  assert.equal(registryFileValues.includes('data/recipes.json'), false);
+
+  const registryJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    recordType?: string;
+    role?: string;
+    content?: Array<{ id: string; contentType: string; dataFile: string }>;
+    assets?: Array<{ path: string; assetType: string; contentType: string; ownerId?: string }>;
+    entries?: Array<{ id: string; type: string; file?: string; dataFile?: string }>;
+    dataFiles?: Record<string, string>;
+  };
+  assert.equal(registryJson.recordType, 'package_registry');
+  assert.equal(registryJson.role, 'package_metadata');
+  assert.ok(Array.isArray(registryJson.content) && registryJson.content.length >= 6);
+  assert.ok(Array.isArray(registryJson.assets) && registryJson.assets.length === 6);
+  assert.ok(registryJson.dataFiles && typeof registryJson.dataFiles === 'object');
+  const regDataFileValues = Object.values(registryJson.dataFiles!);
+  assert.ok(regDataFileValues.includes('data/weapons.json'));
+  assert.equal(regDataFileValues.includes('data/armor.json'), false);
+  for (const c of registryJson.content!) {
+    assert.notEqual(c.contentType, 'data');
+  }
+  for (const a of registryJson.assets!) {
+    assert.notEqual(a.contentType, 'data');
+  }
+  for (const e of registryJson.entries ?? []) {
+    assert.notEqual(e.type, 'data');
+  }
+
+  // Verify semantic metadata inside each .woa3d and data/assets.json
+  const checkModelMetadata = async (
+    path: string,
+    expectedModCategory: string,
+    expectedContentType: string,
+    expectedOwnerId: string
+  ) => {
+    const parsed = JSON.parse(await zip.file(path)!.async('string')) as {
+      assetType?: string;
+      path?: string;
+      modCategory?: string;
+      contentType?: string;
+      ownerId?: string;
+      ownerIds?: string[];
+    };
+    assert.equal(parsed.assetType, 'model3d');
+    assert.equal(parsed.path, path);
+    assert.equal(parsed.modCategory, expectedModCategory);
+    assert.equal(parsed.contentType, expectedContentType);
+    assert.equal(parsed.ownerId, expectedOwnerId);
+    assert.ok(parsed.ownerIds?.includes(expectedOwnerId));
+  };
+  await checkModelMetadata(saberModel.asset.path, 'Weapon', 'weapon', saberWeapon.id);
+  await checkModelMetadata(npcModel.asset.path, 'NPC', 'npc', captainSoren.id);
+  await checkModelMetadata(monsterModel.asset.path, 'Monster', 'monster', stalkerMonster.id);
+  await checkModelMetadata(buildingModel.asset.path, 'Building', 'building', beaconTower.id);
+
+  const assetsManifest = JSON.parse(await zip.file('data/assets.json')!.async('string')) as {
+    assets: Array<{ path: string; assetType?: string; contentType?: string; ownerId?: string }>;
+  };
+  for (const assetEntry of assetsManifest.assets) {
+    assert.ok(assetEntry.assetType, `Missing assetType on ${assetEntry.path}`);
+    assert.ok(assetEntry.contentType && assetEntry.contentType !== 'data', `Invalid contentType on ${assetEntry.path}`);
+  }
+  const weaponJson = JSON.parse(await zip.file('data/weapons.json')!.async('string')) as {
+    contentType?: string;
+    recordType?: string;
+    entries: Array<{ id: string; contentType?: string; spawn?: { enabled: boolean; position?: { x: number; y: number; z: number } } }>;
+  };
+  assert.equal(weaponJson.recordType, 'content_collection');
+  assert.equal(weaponJson.contentType, 'weapon');
+  assert.equal(weaponJson.entries[0].contentType, 'weapon');
+  assert.equal(weaponJson.entries[0].spawn?.enabled, true);
+  assert.deepEqual(weaponJson.entries[0].spawn?.position, { x: 2, y: 6, z: 3 });
+
+  // 3) Negative checks: generic "data" category & Monster->Weapon cross-category mismatch are cleanly rejected
+  const tamperedDataZip = await JSZip.loadAsync(zipBytes);
+  const brokenWoa3d = JSON.parse(await tamperedDataZip.file(saberModel.asset.path)!.async('string')) as Record<string, unknown>;
+  brokenWoa3d.modCategory = 'data';
+  brokenWoa3d.contentType = 'data';
+  tamperedDataZip.file(saberModel.asset.path, JSON.stringify(brokenWoa3d, null, 2));
+  const dataCategoryDiag = await diagnoseWoamodPackage(
+    await tamperedDataZip.generateAsync({ type: 'uint8array' })
+  );
+  assert.equal(dataCategoryDiag.valid, false);
+  assert.ok(dataCategoryDiag.errors.some((e) => /generic\s+["']?data["']?/i.test(e)));
+
+  const mismatchedMonsterProject = syncContentFilesInProject(project, {
+    ...contents,
+    monsters: [{ ...stalkerMonster, model: saberModel.asset.path }],
+  });
+  const mismatchVal = await validateModProject(mismatchedMonsterProject, [mismatchedMonsterProject], 'universal');
+  assert.ok(
+    mismatchVal.issues.some(
+      (i) => i.severity === 'error' && i.code === 'INVALID_ASSET_CATEGORY'
+    ),
+    'Monster referencing Weapon .woa3d must fail with INVALID_ASSET_CATEGORY'
+  );
+
+  const mismatchedZip = await JSZip.loadAsync(zipBytes);
+  const monstersInZip = JSON.parse(await mismatchedZip.file('data/monsters.json')!.async('string')) as {
+    contentType?: string;
+    entries: Array<Record<string, unknown>>;
+  };
+  monstersInZip.entries = monstersInZip.entries.map((m) => ({ ...m, model: saberModel.asset.path }));
+  mismatchedZip.file('data/monsters.json', JSON.stringify(monstersInZip, null, 2));
+  const mismatchZipDiag = await diagnoseWoamodPackage(
+    await mismatchedZip.generateAsync({ type: 'uint8array' })
+  );
+  assert.equal(mismatchZipDiag.valid, false);
+  assert.ok(mismatchZipDiag.errors.some((e) => /incompatible|mismatch/i.test(e)));
+
+  // 4) Lossless round-trip re-import
+  const reimported = await importModFromFile(
+    new File([toArrayBuffer(zipBytes)], 'frontier_arsenal.woamod', { type: 'application/zip' })
+  );
+  const reContents = resolveProjectContents(reimported);
+  assert.equal(reContents.weapons.length, 1);
+  assert.deepEqual(reContents.weapons[0].spawnConfig?.locations[0].position, { x: 2, y: 6, z: 3 });
+  assert.equal(reContents.weapons[0].customProperties?.arcTier, 4);
+  assert.equal(reContents.npcs.length, 1);
+  assert.equal(reContents.monsters.length, 1);
+  assert.equal(reContents.buildings.length, 1);
+  assert.equal(reContents.events?.length, 1);
+  assert.equal(reContents.quests[0].rewards.xp, 600);
+  assert.ok(
+    zipPaths.includes(saberWavImport.asset.path.replace(/^assets\/audio\//, 'assets/sounds/')),
+    `Expected mapped sound path in ZIP: ${JSON.stringify(zipPaths)}`
+  );
+  assert.ok(reimported.assets.some((a) => a.type === 'audio'));
+});
+

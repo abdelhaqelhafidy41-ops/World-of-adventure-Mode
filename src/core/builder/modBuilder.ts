@@ -1,9 +1,15 @@
 import JSZip from 'jszip';
 import {
+  areSemanticContentTypesCompatible,
+  CanonicalContentType,
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
   DEFAULT_GAME_VERSION,
+  getSemanticContentTypeForFilePath,
+  isDisallowedGenericDataCategory,
+  isPackageMetadataFilePath,
   MIN_SUPPORTED_GAME_VERSION,
+  normalizeCanonicalContentType,
   WOA_COMPATIBLE_PACKAGE_FORMATS,
   WOA_MOD_API_SCHEMA,
   WOA_MOD_API_VERSION,
@@ -12,6 +18,7 @@ import {
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
 } from '@/src/core/api/woaModApiSpec';
+import { APP_VERSION } from '@/src/core/version';
 import {
   computeSha256Hex,
   extractGltfAssetDependencies,
@@ -363,14 +370,16 @@ async function collectRequiredWorkspaceAssetPaths(
   if (registryNode?.content) {
     try {
       const regParsed = JSON.parse(registryNode.content) as {
-        entries?: Array<{ modelAsset?: unknown }>;
+        content?: Array<{ modelAsset?: unknown; model?: unknown }>;
+        entries?: Array<{ modelAsset?: unknown; model?: unknown }>;
+        assets?: Array<{ path?: unknown }>;
       };
-      if (Array.isArray(regParsed.entries)) {
-        for (const entry of regParsed.entries) {
-          if (typeof entry?.modelAsset === 'string') {
-            addRef(entry.modelAsset);
-          }
-        }
+      for (const entry of [...(regParsed.content ?? []), ...(regParsed.entries ?? [])]) {
+        if (typeof entry?.modelAsset === 'string') addRef(entry.modelAsset);
+        if (typeof entry?.model === 'string') addRef(entry.model);
+      }
+      for (const assetRec of regParsed.assets ?? []) {
+        if (typeof assetRec?.path === 'string') addRef(assetRec.path);
       }
     } catch {
       // validation reports malformed registry.json
@@ -796,15 +805,117 @@ function buildArabicLocalizationJson(
   };
 }
 
+interface AssetOwnershipInfo {
+  contentType: CanonicalContentType;
+  ownerIds: string[];
+}
+
+function buildAssetOwnershipMap(
+  contents: ModContentDatabase,
+  assets: ModAsset[],
+  registryJsonRaw?: string
+): Map<string, AssetOwnershipInfo> {
+  const byPath = new Map<string, AssetOwnershipInfo>();
+  const assetById = new Map(assets.map((a) => [a.id, a]));
+
+  const recordOwner = (
+    rawRef: string | undefined,
+    contentType: CanonicalContentType,
+    ownerId: string
+  ) => {
+    if (!rawRef || typeof rawRef !== 'string') return;
+    const trimmed = rawRef.trim().replace(/^\.\//, '');
+    if (!trimmed || trimmed.startsWith('woa:')) return;
+    const resolvedAsset = assetById.get(trimmed);
+    const workspacePath = (resolvedAsset?.path ?? trimmed).replace(/\\/g, '/').replace(/^\/+/, '');
+    const archivePath = mapAssetArchivePath(workspacePath);
+    for (const key of [workspacePath, archivePath]) {
+      const existing = byPath.get(key);
+      if (!existing) {
+        byPath.set(key, { contentType, ownerIds: [ownerId] });
+      } else {
+        if (!existing.ownerIds.includes(ownerId)) {
+          existing.ownerIds.push(ownerId);
+        }
+      }
+    }
+  };
+
+  for (const e of contents.items) recordOwner(e.icon, 'item', e.id);
+  for (const e of contents.weapons) {
+    recordOwner(e.model, 'weapon', e.id);
+    recordOwner(e.icon, 'weapon', e.id);
+    recordOwner(e.sound, 'weapon', e.id);
+  }
+  for (const e of contents.armor) {
+    recordOwner(e.model, 'armor', e.id);
+    recordOwner(e.icon, 'armor', e.id);
+  }
+  for (const e of contents.npcs) recordOwner(e.model, 'npc', e.id);
+  for (const e of contents.monsters) recordOwner(e.model, 'monster', e.id);
+  for (const e of contents.buildings) {
+    recordOwner(e.model, 'building', e.id);
+    e.pieces.forEach((p) => recordOwner(p.model, 'building', e.id));
+    e.doors.forEach((d) => recordOwner(d.model, 'building', e.id));
+    e.windows.forEach((w) => recordOwner(w.model, 'building', e.id));
+  }
+  for (const e of contents.worldObjects ?? []) recordOwner(e.model, 'world_object', e.id);
+  for (const e of contents.audioCues ?? []) {
+    recordOwner(e.assetPath, 'sound', e.id);
+  }
+  for (const e of contents.materials ?? []) {
+    recordOwner(e.albedoTexture, 'material', e.id);
+    recordOwner(e.normalTexture, 'material', e.id);
+    recordOwner(e.aoTexture, 'material', e.id);
+  }
+  for (const e of contents.prefabs ?? []) {
+    e.textures.forEach((tp) => recordOwner(tp, 'prefab', e.id));
+    e.nodes.forEach((n) => {
+      recordOwner(n.modelPath, 'prefab', e.id);
+      recordOwner(n.texturePath, 'prefab', e.id);
+    });
+    e.references.assetPaths.forEach((ap) => recordOwner(ap, 'prefab', e.id));
+  }
+
+  if (registryJsonRaw) {
+    try {
+      const regParsed = JSON.parse(registryJsonRaw) as {
+        content?: Array<Record<string, unknown>>;
+        entries?: Array<Record<string, unknown>>;
+      };
+      for (const entry of [...(regParsed.content ?? []), ...(regParsed.entries ?? [])]) {
+        const ref = typeof entry.model === 'string'
+          ? entry.model
+          : typeof entry.modelAsset === 'string'
+            ? entry.modelAsset
+            : '';
+        const ct =
+          normalizeCanonicalContentType(entry.contentType) ??
+          normalizeCanonicalContentType(entry.type) ??
+          normalizeCanonicalContentType(entry.category);
+        const ownerId = typeof entry.id === 'string' ? entry.id : '';
+        if (ref && ct && ownerId) {
+          recordOwner(ref, ct, ownerId);
+        }
+      }
+    } catch {
+      // ignore invalid registry JSON
+    }
+  }
+
+  return byPath;
+}
+
 function buildCharactersJson(modId: string, contents: ModContentDatabase): string {
   const entries = contents.npcs.map((npc) => ({
-    ...serializeContentEntryForExport(npc),
+    ...serializeContentEntryForExport(npc, 'character'),
     characterRole: npc.behaviorType,
   }));
   return JSON.stringify(
     {
-      $schema: 'woa.content.v1',
+      $schema: 'woa.content.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+      recordType: 'content_collection',
       modId,
       contentType: 'character',
       entries,
@@ -816,13 +927,14 @@ function buildCharactersJson(modId: string, contents: ModContentDatabase): strin
 
 function buildCreaturesJson(modId: string, contents: ModContentDatabase): string {
   const entries = contents.monsters.map((monster) => ({
-    ...serializeContentEntryForExport(monster),
+    ...serializeContentEntryForExport(monster, 'creature'),
     creatureClass: monster.attackBehavior,
   }));
   return JSON.stringify(
     {
-      $schema: 'woa.content.v1',
+      $schema: 'woa.content.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+      recordType: 'content_collection',
       modId,
       contentType: 'creature',
       entries,
@@ -843,7 +955,14 @@ function buildRuntimeModJson(
     worldSpawnRules: number;
     totalSpawnRules: number;
   },
-  compatibility: ModCompatibilityInfo
+  compatibility: ModCompatibilityInfo,
+  activeRegistries: Record<string, string>,
+  summary?: {
+    content?: Array<{ id: string; contentType: CanonicalContentType; dataFile: string }>;
+    assets?: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }>;
+    events?: string[];
+    spawns?: string[];
+  }
 ): string {
   const localizedName = buildLocalizedExportMap(
     manifest.name,
@@ -866,6 +985,14 @@ function buildRuntimeModJson(
       ? (stripPrototypePollution(manifest.extensions) as Record<string, unknown>)
       : undefined;
 
+  const supportedGameVersions = Array.from(
+    new Set([
+      compatibility.minGameVersion,
+      manifest.supportedGameVersion,
+      CURRENT_GAME_VERSION,
+    ].filter(Boolean))
+  );
+
   return JSON.stringify(
     {
       ...(safeExt ?? {}),
@@ -875,7 +1002,9 @@ function buildRuntimeModJson(
       compatiblePackageFormats: compatibility.compatiblePackageFormats,
       modApiSchema: WOA_MOD_API_SCHEMA,
       modApiVersion: compatibility.modApiVersion,
+      modCreatorVersion: APP_VERSION,
       currentGameVersion: CURRENT_GAME_VERSION,
+      supportedGameVersions,
       modId: manifest.modId,
       name: manifest.name,
       version: manifest.version,
@@ -906,34 +1035,11 @@ function buildRuntimeModJson(
         data: 'data',
         localization: 'localization',
       },
-      registries: {
-        assets: 'data/assets.json',
-        items: 'data/items.json',
-        weapons: 'data/weapons.json',
-        armor: 'data/armor.json',
-        characters: 'data/characters.json',
-        creatures: 'data/creatures.json',
-        npcs: 'data/npcs.json',
-        monsters: CONTENT_FILE_PATHS.monster,
-        buildings: 'data/buildings.json',
-        quests: 'data/quests.json',
-        recipes: 'data/recipes.json',
-        spawns: 'data/spawns.json',
-        animations: EXTENDED_CONFIG_FILE_PATHS.animation,
-        audio: EXTENDED_CONFIG_FILE_PATHS.audio,
-        materials: EXTENDED_CONFIG_FILE_PATHS.material,
-        lootTables: EXTENDED_CONFIG_FILE_PATHS.loot_table,
-        dialogues: EXTENDED_CONFIG_FILE_PATHS.dialogue,
-        worldObjects: EXTENDED_CONFIG_FILE_PATHS.world_object,
-        prefabs: SDK_CONFIG_FILE_PATHS.prefab,
-        aiBehaviors: SDK_CONFIG_FILE_PATHS.ai_behavior,
-        worldMaps: SDK_CONFIG_FILE_PATHS.world_map,
-        proceduralRules: SDK_CONFIG_FILE_PATHS.procedural_rule,
-        visualLogicGraphs: SDK_CONFIG_FILE_PATHS.logic_graph,
-        events: SDK_CONFIG_FILE_PATHS.event,
-        loadOrder: 'data/load_order.json',
-        registry: 'data/registry.json',
-      },
+      registries: activeRegistries,
+      ...(summary?.content ? { content: summary.content } : {}),
+      ...(summary?.assets ? { assets: summary.assets } : {}),
+      ...(summary?.events && summary.events.length > 0 ? { events: summary.events } : {}),
+      ...(summary?.spawns && summary.spawns.length > 0 ? { spawns: summary.spawns } : {}),
       ...(manifest.hubMetadata ? { hubMetadata: manifest.hubMetadata } : {}),
       ...(manifest.stripDevDebugOnExport === false ? { devMode: true } : {}),
       ...(safeExt && Object.keys(safeExt).length > 0 ? { extensions: safeExt } : {}),
@@ -1083,6 +1189,12 @@ async function runBuildPipeline(
   const zipEntries = new Map<string, string | ArrayBuffer>();
 
   // Gather supported, referenced assets and emit authoritative data/assets.json entries
+  const registryFileNode = project.files.find((f) => f.path === 'data/registry.json');
+  const assetOwnershipMap = buildAssetOwnershipMap(
+    contents,
+    project.assets,
+    registryFileNode?.content
+  );
   const collectedAssetArchivePaths = new Set<string>();
   const assetManifestEntries: WoamodAssetManifestEntry[] = [];
   const knownArchiveOrWorkspacePaths = new Set(project.files.map((f) => mapAssetArchivePath(f.path)));
@@ -1102,6 +1214,16 @@ async function runBuildPipeline(
     collectedAssetArchivePaths.add(archivePath);
     const spec = getAssetFormatSpec(asset.path);
     const mimeType = asset.mimeType || spec?.defaultMime || 'application/octet-stream';
+    const ownerInfo = assetOwnershipMap.get(archivePath) ?? assetOwnershipMap.get(asset.path);
+    const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
+      asset.type === '3d-model' ? 'model3d' : asset.type === 'audio' ? 'audio' : 'texture';
+    const fallbackSemanticType: CanonicalContentType =
+      asset.type === '3d-model' ? 'model' : asset.type === 'audio' ? 'sound' : 'texture';
+    const resolvedContentType: CanonicalContentType =
+      ownerInfo?.contentType ??
+      asset.contentType ??
+      normalizeCanonicalContentType(asset.modCategory) ??
+      fallbackSemanticType;
 
     if (asset.blobKey) {
       const record = await getAssetBlobRecord(asset.blobKey);
@@ -1123,8 +1245,13 @@ async function runBuildPipeline(
         assetManifestEntries.push({
           id: asset.id,
           name: asset.name,
-          type: asset.type,
+          type: asset.type === 'data' ? 'texture' : asset.type,
+          assetType: resolvedAssetType,
+          contentType: resolvedContentType,
           ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+          ...(ownerInfo && ownerInfo.ownerIds.length > 0
+            ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
+            : {}),
           ...(asset.preset ? { preset: asset.preset } : {}),
           path: archivePath,
           originalPath: asset.path,
@@ -1164,6 +1291,13 @@ async function runBuildPipeline(
         const parsedWoa3d = parseAndValidateWoa3dContent(rawContent);
         const resolvedSchemaVersion =
           parsedWoa3d.schemaVersion ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION;
+        const resolvedModelModCategory = asset.modCategory ?? parsedWoa3d.modCategory;
+        const resolvedModelContentType =
+          ownerInfo?.contentType ??
+          asset.contentType ??
+          normalizeCanonicalContentType(parsedWoa3d.contentType) ??
+          normalizeCanonicalContentType(resolvedModelModCategory) ??
+          'model';
         rawContent = serializeWoa3dAsset({
           $schema:
             parsedWoa3d.$schema ??
@@ -1171,9 +1305,13 @@ async function runBuildPipeline(
           schemaVersion: resolvedSchemaVersion,
           id: asset.id,
           name: asset.name,
+          path: archivePath,
           format: 'WOA3D',
           preset: asset.preset ?? parsedWoa3d.preset,
-          modCategory: asset.modCategory ?? parsedWoa3d.modCategory,
+          contentType: resolvedModelContentType,
+          modCategory: resolvedModelModCategory,
+          ownerId: ownerInfo?.ownerIds[0] ?? parsedWoa3d.ownerId,
+          ownerIds: ownerInfo?.ownerIds ?? parsedWoa3d.ownerIds,
           pivotMode: asset.pivotMode ?? parsedWoa3d.pivotMode,
           collision: asset.collision ?? parsedWoa3d.collision,
           transform: asset.transform ?? parsedWoa3d.transform,
@@ -1188,6 +1326,10 @@ async function runBuildPipeline(
       } catch {
         rawContent = serializeWoa3dAsset({
           ...asset,
+          path: archivePath,
+          contentType: resolvedContentType,
+          ownerId: ownerInfo?.ownerIds[0],
+          ownerIds: ownerInfo?.ownerIds,
           schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
         });
       }
@@ -1199,8 +1341,13 @@ async function runBuildPipeline(
     assetManifestEntries.push({
       id: asset.id,
       name: asset.name,
-      type: asset.type,
+      type: asset.type === 'data' ? 'texture' : asset.type,
+      assetType: resolvedAssetType,
+      contentType: resolvedContentType,
       ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+      ...(ownerInfo && ownerInfo.ownerIds.length > 0
+        ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
+        : {}),
       ...(asset.preset ? { preset: asset.preset } : {}),
       path: archivePath,
       originalPath: asset.path,
@@ -1242,10 +1389,16 @@ async function runBuildPipeline(
     'data/monsters.json',
     'data/characters.json',
     'data/creatures.json',
+    'data/animals.json',
+    'data/buildings.json',
+    'data/structures.json',
+    'data/biomes.json',
+    'data/blocks.json',
+    'data/resources.json',
     'data/quests.json',
     'data/recipes.json',
-    'data/buildings.json',
     'data/spawns.json',
+    'data/world_rules.json',
     'data/animations.json',
     'data/audio.json',
     'data/materials.json',
@@ -1303,13 +1456,24 @@ async function runBuildPipeline(
           const hash = await computeSha256Hex(bytes);
           zipEntries.set(mapped, rewritten);
           const spec = getAssetFormatSpec(file.path);
+          const ownerInfo = assetOwnershipMap.get(mapped) ?? assetOwnershipMap.get(file.path);
+          const fallbackCategory = spec?.category ?? 'texture';
+          const fallbackSemantic: CanonicalContentType =
+            fallbackCategory === '3d-model' ? 'model' : fallbackCategory === 'audio' ? 'sound' : 'texture';
+          const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
+            fallbackCategory === '3d-model' ? 'model3d' : fallbackCategory === 'audio' ? 'audio' : 'texture';
           assetManifestEntries.push({
             id: `asset_${mapped.replace(/[^a-zA-Z0-9._-]+/g, '_')}`,
             name: file.name,
-            type: spec?.category ?? 'data',
+            type: fallbackCategory,
+            assetType: resolvedAssetType,
+            contentType: ownerInfo?.contentType ?? fallbackSemantic,
+            ...(ownerInfo && ownerInfo.ownerIds.length > 0
+              ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
+              : {}),
             path: mapped,
             originalPath: file.path,
-            format: spec?.formatLabel ?? 'DATA',
+            format: spec?.formatLabel ?? 'ASSET',
             mimeType: spec?.defaultMime ?? 'application/octet-stream',
             hash,
             sizeBytes: bytes.byteLength,
@@ -1345,143 +1509,231 @@ async function runBuildPipeline(
     });
   }
 
-  // Generate standardized runtime data & localization files
+  // Generate standardized runtime data & localization files (only write non-empty collections)
   const builtAt = new Date().toISOString();
-  const assetManifestFile: WoamodAssetManifestFile = {
-    $schema: 'woa.assets.v1',
-    schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
-    modId: project.manifest.modId,
-    assetCount: assetManifestEntries.length,
-    assets: assetManifestEntries,
+  const activeRegistries: Record<string, string> = {};
+  const compiledWorldSpawns = collectCompiledWorldSpawnRules(
+    project.manifest.modId,
+    contents
+  );
+
+  if (assetManifestEntries.length > 0) {
+    const assetManifestFile: WoamodAssetManifestFile = {
+      $schema: 'woa.assets.v1',
+      schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+      modId: project.manifest.modId,
+      assetCount: assetManifestEntries.length,
+      assets: assetManifestEntries,
+    };
+    zipEntries.set('data/assets.json', JSON.stringify(assetManifestFile, null, 2));
+    activeRegistries.assets = 'data/assets.json';
+  }
+
+  const writeActiveDataFile = (registryKey: string, filePath: string, payload: string) => {
+    zipEntries.set(filePath, rewriteAudioRefsToSounds(payload));
+    activeRegistries[registryKey] = filePath;
   };
-  zipEntries.set('data/assets.json', JSON.stringify(assetManifestFile, null, 2));
-  zipEntries.set(
-    'data/items.json',
-    rewriteAudioRefsToSounds(serializeContentFile('item', project.manifest.modId, contents.items))
-  );
-  zipEntries.set(
-    'data/weapons.json',
-    rewriteAudioRefsToSounds(serializeContentFile('weapon', project.manifest.modId, contents.weapons))
-  );
-  zipEntries.set(
-    'data/armor.json',
-    rewriteAudioRefsToSounds(serializeContentFile('armor', project.manifest.modId, contents.armor))
-  );
-  zipEntries.set(
-    'data/characters.json',
-    rewriteAudioRefsToSounds(buildCharactersJson(project.manifest.modId, contents))
-  );
-  zipEntries.set(
-    'data/npcs.json',
-    rewriteAudioRefsToSounds(serializeContentFile('npc', project.manifest.modId, contents.npcs))
-  );
-  zipEntries.set(
-    CONTENT_FILE_PATHS.monster,
-    rewriteAudioRefsToSounds(serializeContentFile('monster', project.manifest.modId, contents.monsters))
-  );
-  zipEntries.set(
-    'data/creatures.json',
-    rewriteAudioRefsToSounds(buildCreaturesJson(project.manifest.modId, contents))
-  );
-  zipEntries.set(
-    'data/buildings.json',
-    rewriteAudioRefsToSounds(serializeContentFile('building', project.manifest.modId, contents.buildings))
-  );
-  zipEntries.set(
-    'data/quests.json',
-    rewriteAudioRefsToSounds(serializeContentFile('quest', project.manifest.modId, contents.quests))
-  );
-  zipEntries.set(
-    'data/recipes.json',
-    rewriteAudioRefsToSounds(serializeContentFile('recipe', project.manifest.modId, contents.recipes))
-  );
-  zipEntries.set(
-    'data/spawns.json',
-    rewriteAudioRefsToSounds(serializeSpawnsFile(project.manifest.modId, contents))
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.animation,
-    rewriteAudioRefsToSounds(
+
+  if (contents.items.length > 0) {
+    writeActiveDataFile(
+      'items',
+      CONTENT_FILE_PATHS.item,
+      serializeContentFile('item', project.manifest.modId, contents.items)
+    );
+  }
+  if (contents.weapons.length > 0) {
+    writeActiveDataFile(
+      'weapons',
+      CONTENT_FILE_PATHS.weapon,
+      serializeContentFile('weapon', project.manifest.modId, contents.weapons)
+    );
+  }
+  if (contents.armor.length > 0) {
+    writeActiveDataFile(
+      'armor',
+      CONTENT_FILE_PATHS.armor,
+      serializeContentFile('armor', project.manifest.modId, contents.armor)
+    );
+  }
+  if (contents.npcs.length > 0) {
+    writeActiveDataFile(
+      'npcs',
+      CONTENT_FILE_PATHS.npc,
+      serializeContentFile('npc', project.manifest.modId, contents.npcs)
+    );
+    writeActiveDataFile(
+      'characters',
+      'data/characters.json',
+      buildCharactersJson(project.manifest.modId, contents)
+    );
+  }
+  if (contents.monsters.length > 0) {
+    writeActiveDataFile(
+      'monsters',
+      CONTENT_FILE_PATHS.monster,
+      serializeContentFile('monster', project.manifest.modId, contents.monsters)
+    );
+    writeActiveDataFile(
+      'creatures',
+      'data/creatures.json',
+      buildCreaturesJson(project.manifest.modId, contents)
+    );
+  }
+  if (contents.buildings.length > 0) {
+    writeActiveDataFile(
+      'buildings',
+      CONTENT_FILE_PATHS.building,
+      serializeContentFile('building', project.manifest.modId, contents.buildings)
+    );
+  }
+  if (contents.quests.length > 0) {
+    writeActiveDataFile(
+      'quests',
+      CONTENT_FILE_PATHS.quest,
+      serializeContentFile('quest', project.manifest.modId, contents.quests)
+    );
+  }
+  if (contents.recipes.length > 0) {
+    writeActiveDataFile(
+      'recipes',
+      CONTENT_FILE_PATHS.recipe,
+      serializeContentFile('recipe', project.manifest.modId, contents.recipes)
+    );
+  }
+  if (contents.spawns.length > 0 || compiledWorldSpawns.length > 0) {
+    writeActiveDataFile(
+      'spawns',
+      CONTENT_FILE_PATHS.spawn,
+      serializeSpawnsFile(project.manifest.modId, contents)
+    );
+  }
+  if ((contents.animations?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'animations',
+      EXTENDED_CONFIG_FILE_PATHS.animation,
       serializeExtendedConfigFile('animation', project.manifest.modId, contents.animations ?? [])
-    )
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.audio,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.audioCues?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'audio',
+      EXTENDED_CONFIG_FILE_PATHS.audio,
       serializeExtendedConfigFile('audio', project.manifest.modId, contents.audioCues ?? [])
-    )
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.material,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.materials?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'materials',
+      EXTENDED_CONFIG_FILE_PATHS.material,
       serializeExtendedConfigFile('material', project.manifest.modId, contents.materials ?? [])
-    )
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.loot_table,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.lootTables?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'lootTables',
+      EXTENDED_CONFIG_FILE_PATHS.loot_table,
       serializeExtendedConfigFile('loot_table', project.manifest.modId, contents.lootTables ?? [])
-    )
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.dialogue,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.dialogues?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'dialogues',
+      EXTENDED_CONFIG_FILE_PATHS.dialogue,
       serializeExtendedConfigFile('dialogue', project.manifest.modId, contents.dialogues ?? [])
-    )
-  );
-  zipEntries.set(
-    EXTENDED_CONFIG_FILE_PATHS.world_object,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.worldObjects?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'worldObjects',
+      EXTENDED_CONFIG_FILE_PATHS.world_object,
       serializeExtendedConfigFile('world_object', project.manifest.modId, contents.worldObjects ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.prefab,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.prefabs?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'prefabs',
+      SDK_CONFIG_FILE_PATHS.prefab,
       serializeSdkConfigFile('prefab', project.manifest.modId, contents.prefabs ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.ai_behavior,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.aiBehaviors?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'aiBehaviors',
+      SDK_CONFIG_FILE_PATHS.ai_behavior,
       serializeSdkConfigFile('ai_behavior', project.manifest.modId, contents.aiBehaviors ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.world_map,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.worldMaps?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'worldMaps',
+      SDK_CONFIG_FILE_PATHS.world_map,
       serializeSdkConfigFile('world_map', project.manifest.modId, contents.worldMaps ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.procedural_rule,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.proceduralRules?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'proceduralRules',
+      SDK_CONFIG_FILE_PATHS.procedural_rule,
       serializeSdkConfigFile('procedural_rule', project.manifest.modId, contents.proceduralRules ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.logic_graph,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.visualLogicGraphs?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'visualLogicGraphs',
+      SDK_CONFIG_FILE_PATHS.logic_graph,
       serializeSdkConfigFile('logic_graph', project.manifest.modId, contents.visualLogicGraphs ?? [])
-    )
-  );
-  zipEntries.set(
-    SDK_CONFIG_FILE_PATHS.event,
-    rewriteAudioRefsToSounds(
+    );
+  }
+  if ((contents.events?.length ?? 0) > 0) {
+    writeActiveDataFile(
+      'events',
+      SDK_CONFIG_FILE_PATHS.event,
       serializeSdkConfigFile('event', project.manifest.modId, contents.events ?? [])
-    )
-  );
+    );
+  }
+
   zipEntries.set('data/load_order.json', serializeLoadOrderFile(project.manifest));
+  activeRegistries.loadOrder = 'data/load_order.json';
 
   const collectedAssetsList = project.assets.filter((a) =>
     collectedAssetArchivePaths.has(mapAssetArchivePath(a.path))
   );
-  zipEntries.set(
-    'data/registry.json',
-    rewriteAudioRefsToSounds(
-      buildStandardRegistryJson(project.manifest, contents, collectedAssetsList)
-    )
+  const registryDataFiles: Record<string, string> = { ...activeRegistries };
+  const builtRegistryJson = rewriteAudioRefsToSounds(
+    buildStandardRegistryJson(project.manifest, contents, collectedAssetsList, {
+      activeDataFiles: registryDataFiles,
+    })
   );
+  zipEntries.set('data/registry.json', builtRegistryJson);
+  activeRegistries.registry = 'data/registry.json';
+
+  let modJsonContentSummary: Array<{ id: string; contentType: CanonicalContentType; dataFile: string }> = [];
+  let modJsonAssetSummary: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }> = [];
+  try {
+    const regObj = JSON.parse(builtRegistryJson) as {
+      content?: Array<{ id: string; contentType: CanonicalContentType; dataFile: string }>;
+      assets?: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }>;
+    };
+    if (Array.isArray(regObj.content)) {
+      modJsonContentSummary = regObj.content.map((c) => ({
+        id: c.id,
+        contentType: c.contentType,
+        dataFile: c.dataFile,
+      }));
+    }
+    if (Array.isArray(regObj.assets)) {
+      modJsonAssetSummary = regObj.assets.map((a) => ({
+        id: a.id,
+        assetType: a.assetType,
+        contentType: a.contentType,
+        path: a.path,
+        ...(a.ownerId ? { ownerId: a.ownerId } : {}),
+      }));
+    }
+  } catch {
+    // ignore
+  }
+
   zipEntries.set(
     'compatibility.json',
     JSON.stringify(
@@ -1515,10 +1767,6 @@ async function runBuildPipeline(
   const finalLocalizationFiles = Array.from(new Set(localizationFiles));
 
   // Step 3: Generate mod.json
-  const compiledWorldSpawns = collectCompiledWorldSpawnRules(
-    project.manifest.modId,
-    contents
-  );
   const totalSpawnRuleCount = compiledWorldSpawns.length + contents.spawns.length;
 
   const modJsonText = rewriteAudioRefsToSounds(
@@ -1533,7 +1781,17 @@ async function runBuildPipeline(
         worldSpawnRules: compiledWorldSpawns.length,
         totalSpawnRules: totalSpawnRuleCount,
       },
-      compatibility
+      compatibility,
+      activeRegistries,
+      {
+        content: modJsonContentSummary,
+        assets: modJsonAssetSummary,
+        events: (contents.events ?? []).map((e) => e.id),
+        spawns: [
+          ...contents.spawns.map((s) => s.id),
+          ...compiledWorldSpawns.map((s) => s.spawnId),
+        ],
+      }
     )
   );
   zipEntries.set('mod.json', modJsonText);
@@ -1632,8 +1890,7 @@ async function runBuildPipeline(
       const refMatches = payload.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s,}]+/g) ?? [];
       for (const refPath of refMatches) {
         const hasRef =
-          zipEntries.has(refPath) ||
-          (entryPath === 'data/assets.json' && zipEntries.has(mapAssetArchivePath(refPath)));
+          zipEntries.has(refPath) || zipEntries.has(mapAssetArchivePath(refPath));
         if (!hasRef) {
           internalPathErrors++;
           diagnostics.push({
@@ -2057,8 +2314,18 @@ export async function diagnoseWoamodSpawnArchive(
   const compiledByCompositeKey = new Map<string, WoamodSpawnDiagnosticRule>();
   const standaloneById = new Map<string, WoamodSpawnDiagnosticRule>();
 
+  const expectedHasAnySpawns = (() => {
+    if (!expectedProject) return false;
+    const expContents = resolveProjectContents(expectedProject);
+    const expCompiled = collectCompiledWorldSpawnRules(
+      expectedProject.manifest.modId,
+      expContents
+    );
+    return expContents.spawns.length > 0 || expCompiled.length > 0;
+  })();
+
   if (!spawnsFile) {
-    if (inlineEntityRuleCount > 0 || expectedProject) {
+    if (inlineEntityRuleCount > 0 || expectedHasAnySpawns) {
       errors.push('Archive is missing data/spawns.json.');
     }
   } else {
@@ -2563,19 +2830,29 @@ async function diagnoseWoamodPackageInternal(
     customPropertiesCount,
   };
 
-  // Scan all JSON/WOA3D files inside archive for OS local paths and missing asset refs
+  // Scan all JSON/WOA3D files inside archive for OS local paths, missing asset refs, and canonical schema consistency
   const zipPathSet = new Set(
     Object.values(zip.files)
       .filter((f) => !f.dir)
       .map((f) => f.name.replace(/\/$/, ''))
   );
+  const semanticRefsByModelPath = new Map<string, Set<CanonicalContentType>>();
+  const recordSemanticModelRef = (rawRef: unknown, ct: CanonicalContentType | null) => {
+    if (!ct || typeof rawRef !== 'string') return;
+    const clean = mapAssetArchivePath(rawRef.trim().replace(/^\.\//, ''));
+    if (!clean.startsWith('assets/models/')) return;
+    const set = semanticRefsByModelPath.get(clean) ?? new Set<CanonicalContentType>();
+    set.add(ct);
+    semanticRefsByModelPath.set(clean, set);
+  };
+
   for (const entry of Object.values(zip.files)) {
     if (entry.dir) continue;
     const cleanPath = entry.name.replace(/\/$/, '');
     if (cleanPath.toLowerCase().endsWith('.json') || cleanPath.toLowerCase().endsWith('.woa3d')) {
       try {
         const text = await entry.async('string');
-        const parsed = JSON.parse(text);
+        const parsed = JSON.parse(text) as Record<string, unknown>;
         scanJsonObjectForOsPaths(parsed, cleanPath, leakedOsPaths);
         const refMatches = text.match(/assets\/(?:models|textures|sounds|audio)\/[^"'\s,}]+/g) ?? [];
         for (const r of refMatches) {
@@ -2584,9 +2861,112 @@ async function diagnoseWoamodPackageInternal(
             missingReferences.push(`${cleanPath} -> ${r}`);
           }
         }
+
+        if (cleanPath.toLowerCase().endsWith('.woa3d')) {
+          try {
+            const parsedWoa3d = parseAndValidateWoa3dContent(text);
+            if (
+              isDisallowedGenericDataCategory(parsedWoa3d.modCategory) ||
+              isDisallowedGenericDataCategory(parsedWoa3d.contentType)
+            ) {
+              pkgErrors.push(`Model "${cleanPath}" declares unsupported generic category "data".`);
+            }
+          } catch (err) {
+            pkgErrors.push(
+              `Invalid .woa3d schema in "${cleanPath}": ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+          continue;
+        }
+
+        const lowerClean = cleanPath.toLowerCase();
+        if (lowerClean === 'data/registry.json') {
+          const regEntries = [
+            ...(Array.isArray(parsed.content) ? parsed.content : []),
+            ...(Array.isArray(parsed.entries) ? parsed.entries : []),
+          ];
+          for (const rawItem of regEntries) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const rec = rawItem as Record<string, unknown>;
+            if (
+              isDisallowedGenericDataCategory(rec.category) ||
+              isDisallowedGenericDataCategory(rec.contentType) ||
+              isDisallowedGenericDataCategory(rec.type)
+            ) {
+              pkgErrors.push(
+                `data/registry.json entry "${String(rec.id ?? '?')}" uses unsupported generic category "data".`
+              );
+            }
+            const ct =
+              normalizeCanonicalContentType(rec.contentType) ??
+              normalizeCanonicalContentType(rec.type);
+            recordSemanticModelRef(rec.model ?? rec.modelAsset, ct);
+          }
+          continue;
+        }
+
+        if (!isPackageMetadataFilePath(lowerClean)) {
+          const fileSemantic = getSemanticContentTypeForFilePath(lowerClean);
+          if (
+            isDisallowedGenericDataCategory(parsed.contentType) ||
+            isDisallowedGenericDataCategory(parsed.modCategory)
+          ) {
+            pkgErrors.push(`File "${cleanPath}" declares unsupported generic category "data".`);
+          }
+          if (Array.isArray(parsed.entries)) {
+            for (const rawItem of parsed.entries) {
+              if (!rawItem || typeof rawItem !== 'object') continue;
+              const rec = rawItem as Record<string, unknown>;
+              if (
+                isDisallowedGenericDataCategory(rec.contentType) ||
+                isDisallowedGenericDataCategory(rec.modCategory) ||
+                isDisallowedGenericDataCategory(rec.category)
+              ) {
+                pkgErrors.push(
+                  `Entry "${String(rec.id ?? '?')}" in "${cleanPath}" declares unsupported generic category "data".`
+                );
+              }
+              const entryCt = normalizeCanonicalContentType(rec.contentType) ?? fileSemantic;
+              recordSemanticModelRef(rec.model, entryCt);
+              if (Array.isArray(rec.pieces)) {
+                rec.pieces.forEach((p) => {
+                  if (p && typeof p === 'object') recordSemanticModelRef((p as { model?: unknown }).model, entryCt);
+                });
+              }
+              if (Array.isArray(rec.doors)) {
+                rec.doors.forEach((d) => {
+                  if (d && typeof d === 'object') recordSemanticModelRef((d as { model?: unknown }).model, entryCt);
+                });
+              }
+              if (Array.isArray(rec.windows)) {
+                rec.windows.forEach((w) => {
+                  if (w && typeof w === 'object') recordSemanticModelRef((w as { model?: unknown }).model, entryCt);
+                });
+              }
+            }
+          }
+        }
       } catch {
         // parse errors caught above or below
       }
+    }
+  }
+
+  for (const [modelPath, expectedTypes] of semanticRefsByModelPath.entries()) {
+    const modelFile = zip.file(modelPath);
+    if (!modelFile || !modelPath.toLowerCase().endsWith('.woa3d')) continue;
+    try {
+      const parsedModel = parseAndValidateWoa3dContent(await modelFile.async('string'));
+      const modelSemantic = parsedModel.contentType ?? parsedModel.modCategory;
+      for (const expectedType of expectedTypes) {
+        if (!areSemanticContentTypesCompatible(modelSemantic, expectedType)) {
+          pkgErrors.push(
+            `Model "${modelPath}" (${String(modelSemantic)}) is semantically incompatible with referencing content type "${expectedType}".`
+          );
+        }
+      }
+    } catch {
+      // invalid .woa3d already reported above
     }
   }
 
@@ -3243,7 +3623,9 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'compatiblePackageFormats',
     'modApiSchema',
     'modApiVersion',
+    'modCreatorVersion',
     'currentGameVersion',
+    'supportedGameVersions',
     'modId',
     'name',
     'version',
@@ -3265,6 +3647,12 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'compatibility',
     'directories',
     'registries',
+    'content',
+    'assets',
+    'events',
+    'spawns',
+    'recordType',
+    'role',
     'hubMetadata',
     'stripDevDebugOnExport',
     'devMode',
@@ -3424,6 +3812,14 @@ export async function importModFromFile(file: File): Promise<ModProject> {
             name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
           path: cleanPath,
           type: '3d-model',
+          ...(manifestAsset?.contentType || parsedWoa3d.contentType
+            ? {
+                contentType:
+                  normalizeCanonicalContentType(manifestAsset?.contentType) ??
+                  normalizeCanonicalContentType(parsedWoa3d.contentType) ??
+                  undefined,
+              }
+            : {}),
           modCategory: manifestAsset?.modCategory ?? parsedWoa3d.modCategory,
           preset: manifestAsset?.preset ?? parsedWoa3d.preset,
           originalFileName: manifestAsset?.originalFileName ?? name,

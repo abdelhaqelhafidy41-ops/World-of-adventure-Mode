@@ -1,4 +1,5 @@
 import type { AppLanguage, LocalizedTextMap } from '@/src/i18n/types';
+import type { CanonicalContentType } from '@/src/core/api/woaModApiSpec';
 import type { ModContentDatabase, SpawnLocationConditions, SpawnVec3 } from './content';
 export * from './content';
 
@@ -232,6 +233,7 @@ export interface ModAsset {
   name: string;
   path: string;
   type: '3d-model' | 'texture' | 'audio' | 'data';
+  contentType?: CanonicalContentType;
   modCategory?: AssetModCategory;
   preset?: AssetPresetKind;
   blobKey?: string;
@@ -488,7 +490,11 @@ export interface WoamodAssetManifestEntry {
   id: string;
   name: string;
   type: '3d-model' | 'texture' | 'audio' | 'data';
+  assetType?: 'model3d' | 'texture' | 'audio';
+  contentType?: CanonicalContentType | string;
   modCategory?: AssetModCategory;
+  ownerId?: string;
+  ownerIds?: string[];
   preset?: AssetPresetKind;
   path: string;
   originalPath?: string;

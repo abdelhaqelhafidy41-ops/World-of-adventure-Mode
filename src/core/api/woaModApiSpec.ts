@@ -11,6 +11,283 @@ export const DEFAULT_GAME_VERSION = CURRENT_GAME_VERSION;
 export const CURRENT_MOD_CONTENT_SCHEMA_VERSION = 2;
 export const SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS = [1, 2] as const;
 
+export const CANONICAL_CONTENT_TYPES = [
+  'item',
+  'weapon',
+  'armor',
+  'character',
+  'npc',
+  'monster',
+  'creature',
+  'animal',
+  'building',
+  'structure',
+  'biome',
+  'block',
+  'resource',
+  'recipe',
+  'quest',
+  'event',
+  'spawn',
+  'world_rule',
+  'dialogue',
+  'sound',
+  'music',
+  'texture',
+  'model',
+  'animation',
+  'particle',
+  'effect',
+  'localization',
+  'script',
+  'behavior',
+  'prefab',
+  'loot_table',
+  'material',
+  'world_object',
+  'world_map',
+  'procedural_rule',
+  'logic_graph',
+  'custom_extension',
+] as const;
+
+export type CanonicalContentType = (typeof CANONICAL_CONTENT_TYPES)[number];
+
+const CANONICAL_CONTENT_TYPE_SET = new Set<string>(CANONICAL_CONTENT_TYPES);
+
+const CANONICAL_CONTENT_TYPE_ALIASES: Record<string, CanonicalContentType> = {
+  item: 'item',
+  items: 'item',
+  weapon: 'weapon',
+  weapons: 'weapon',
+  sword: 'weapon',
+  melee: 'weapon',
+  armor: 'armor',
+  armors: 'armor',
+  character: 'character',
+  characters: 'character',
+  npc: 'npc',
+  npcs: 'npc',
+  quest_giver: 'npc',
+  merchant: 'npc',
+  monster: 'monster',
+  monsters: 'monster',
+  enemy: 'monster',
+  boss: 'monster',
+  creature: 'creature',
+  creatures: 'creature',
+  entity: 'creature',
+  entities: 'creature',
+  animal: 'animal',
+  animals: 'animal',
+  companion: 'animal',
+  mount: 'animal',
+  building: 'building',
+  buildings: 'building',
+  structure: 'structure',
+  structures: 'structure',
+  biome: 'biome',
+  biomes: 'biome',
+  block: 'block',
+  blocks: 'block',
+  resource: 'resource',
+  resources: 'resource',
+  recipe: 'recipe',
+  recipes: 'recipe',
+  quest: 'quest',
+  quests: 'quest',
+  event: 'event',
+  events: 'event',
+  spawn: 'spawn',
+  spawns: 'spawn',
+  world_spawn: 'spawn',
+  world_rule: 'world_rule',
+  world_rules: 'world_rule',
+  dialogue: 'dialogue',
+  dialogues: 'dialogue',
+  sound: 'sound',
+  sounds: 'sound',
+  audio: 'sound',
+  audio_cue: 'sound',
+  sfx: 'sound',
+  music: 'music',
+  ambience: 'music',
+  texture: 'texture',
+  textures: 'texture',
+  image: 'texture',
+  icon: 'texture',
+  model: 'model',
+  models: 'model',
+  model3d: 'model',
+  '3d-model': 'model',
+  '3d_model': 'model',
+  woa3d: 'model',
+  animation: 'animation',
+  animations: 'animation',
+  particle: 'particle',
+  particles: 'particle',
+  effect: 'effect',
+  effects: 'effect',
+  localization: 'localization',
+  locale: 'localization',
+  script: 'script',
+  scripts: 'script',
+  behavior: 'behavior',
+  behaviors: 'behavior',
+  ai_behavior: 'behavior',
+  ai_behaviors: 'behavior',
+  prefab: 'prefab',
+  prefabs: 'prefab',
+  loot_table: 'loot_table',
+  loot_tables: 'loot_table',
+  material: 'material',
+  materials: 'material',
+  world_object: 'world_object',
+  world_objects: 'world_object',
+  decoration: 'world_object',
+  decorations: 'world_object',
+  prop: 'world_object',
+  props: 'world_object',
+  world_map: 'world_map',
+  world_maps: 'world_map',
+  world: 'world_map',
+  worlds: 'world_map',
+  procedural_rule: 'procedural_rule',
+  procedural_rules: 'procedural_rule',
+  procedural: 'procedural_rule',
+  logic_graph: 'logic_graph',
+  logic_graphs: 'logic_graph',
+  visual_logic_graph: 'logic_graph',
+  custom_extension: 'custom_extension',
+  custom: 'custom_extension',
+};
+
+export function isDisallowedGenericDataCategory(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'data';
+}
+
+export function normalizeCanonicalContentType(raw: unknown): CanonicalContentType | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!cleaned || cleaned === 'data') return null;
+  if (CANONICAL_CONTENT_TYPE_SET.has(cleaned)) {
+    return cleaned as CanonicalContentType;
+  }
+  return CANONICAL_CONTENT_TYPE_ALIASES[cleaned] ?? null;
+}
+
+export const DATA_CONTENT_FILE_SEMANTIC_TYPES: Record<string, CanonicalContentType> = {
+  'data/items.json': 'item',
+  'data/weapons.json': 'weapon',
+  'data/armor.json': 'armor',
+  'data/characters.json': 'character',
+  'data/npcs.json': 'npc',
+  'data/monsters.json': 'monster',
+  'data/creatures.json': 'creature',
+  'data/animals.json': 'animal',
+  'data/buildings.json': 'building',
+  'data/structures.json': 'structure',
+  'data/biomes.json': 'biome',
+  'data/blocks.json': 'block',
+  'data/resources.json': 'resource',
+  'data/recipes.json': 'recipe',
+  'data/quests.json': 'quest',
+  'data/events.json': 'event',
+  'data/spawns.json': 'spawn',
+  'data/dialogues.json': 'dialogue',
+  'data/world_rules.json': 'world_rule',
+  'data/animations.json': 'animation',
+  'data/audio.json': 'sound',
+  'data/materials.json': 'material',
+  'data/loot_tables.json': 'loot_table',
+  'data/world_objects.json': 'world_object',
+  'data/prefabs.json': 'prefab',
+  'data/ai_behaviors.json': 'behavior',
+  'data/worlds.json': 'world_map',
+  'data/procedural.json': 'procedural_rule',
+  'data/logic_graphs.json': 'logic_graph',
+};
+
+export const PACKAGE_METADATA_FILE_PATHS = new Set<string>([
+  'mod.json',
+  'mod.manifest.json',
+  'compatibility.json',
+  'build-metadata.json',
+  'data/registry.json',
+  'data/assets.json',
+  'data/load_order.json',
+]);
+
+export function isPackageMetadataFilePath(filePath: string): boolean {
+  return PACKAGE_METADATA_FILE_PATHS.has(filePath.trim().toLowerCase());
+}
+
+export function getSemanticContentTypeForFilePath(
+  filePath: string
+): CanonicalContentType | null {
+  const norm = filePath.trim().replace(/\\/g, '/').toLowerCase();
+  if (isPackageMetadataFilePath(norm)) return null;
+  if (DATA_CONTENT_FILE_SEMANTIC_TYPES[norm]) {
+    return DATA_CONTENT_FILE_SEMANTIC_TYPES[norm];
+  }
+  if (norm.startsWith('localization/') && norm.endsWith('.json')) {
+    return 'localization';
+  }
+  return null;
+}
+
+const SEMANTIC_COMPATIBILITY_GROUPS: Record<CanonicalContentType, readonly CanonicalContentType[]> = {
+  item: ['item', 'weapon', 'armor', 'resource', 'block', 'world_object', 'custom_extension', 'model'],
+  weapon: ['weapon', 'model'],
+  armor: ['armor', 'item', 'character', 'weapon', 'model'],
+  character: ['character', 'npc', 'model'],
+  npc: ['npc', 'character', 'model'],
+  monster: ['monster', 'creature', 'animal', 'model'],
+  creature: ['creature', 'monster', 'animal', 'model'],
+  animal: ['animal', 'creature', 'monster', 'model'],
+  building: ['building', 'structure', 'world_object', 'block', 'model'],
+  structure: ['structure', 'building', 'world_object', 'block', 'model'],
+  biome: ['biome', 'world_object', 'block', 'resource', 'building', 'model'],
+  block: ['block', 'building', 'structure', 'world_object', 'item', 'model'],
+  resource: ['resource', 'world_object', 'item', 'biome', 'block', 'model'],
+  recipe: ['recipe'],
+  quest: ['quest'],
+  event: ['event', 'world_rule'],
+  spawn: ['spawn'],
+  world_rule: ['world_rule', 'event'],
+  dialogue: ['dialogue'],
+  sound: ['sound', 'music'],
+  music: ['music', 'sound'],
+  texture: ['texture'],
+  model: ['model', 'item', 'weapon', 'armor', 'character', 'npc', 'monster', 'creature', 'animal', 'building', 'structure', 'biome', 'block', 'resource', 'world_object'],
+  animation: ['animation'],
+  particle: ['particle', 'effect'],
+  effect: ['effect', 'particle'],
+  localization: ['localization'],
+  script: ['script', 'behavior'],
+  behavior: ['behavior', 'script'],
+  prefab: ['prefab', 'building', 'structure', 'world_object'],
+  loot_table: ['loot_table'],
+  material: ['material'],
+  world_object: ['world_object', 'building', 'structure', 'biome', 'block', 'resource', 'item', 'model'],
+  world_map: ['world_map'],
+  procedural_rule: ['procedural_rule'],
+  logic_graph: ['logic_graph'],
+  custom_extension: ['custom_extension', 'item', 'world_object', 'model'],
+};
+
+export function areSemanticContentTypesCompatible(
+  modelOrCandidate: unknown,
+  targetContentType: unknown
+): boolean {
+  const candidate = normalizeCanonicalContentType(modelOrCandidate);
+  const target = normalizeCanonicalContentType(targetContentType);
+  if (!candidate || !target) return false;
+  if (candidate === target) return true;
+  const allowed = SEMANTIC_COMPATIBILITY_GROUPS[target];
+  return Boolean(allowed && allowed.includes(candidate));
+}
+
 export interface ParsedGameVersion {
   major: number;
   minor: number;

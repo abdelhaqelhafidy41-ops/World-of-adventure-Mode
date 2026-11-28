@@ -53,9 +53,15 @@ import {
   validateModEventConfig,
 } from '@/src/core/events/eventEngine';
 import {
+  areSemanticContentTypesCompatible,
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+  DATA_CONTENT_FILE_SEMANTIC_TYPES,
+  getSemanticContentTypeForFilePath,
+  isDisallowedGenericDataCategory,
+  isPackageMetadataFilePath,
   MIN_SUPPORTED_GAME_VERSION,
+  normalizeCanonicalContentType,
   SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS,
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
@@ -989,7 +995,12 @@ export async function validateModProject(
                   }
                 }
               }
-              if (!Array.isArray(parsed.entries)) {
+              const regArray = Array.isArray(parsed.entries)
+                ? parsed.entries
+                : Array.isArray(parsed.content)
+                  ? parsed.content
+                  : null;
+              if (!regArray) {
                 pushIssue('error', 'INVALID_REGISTRY_SCHEMA', 'data', {
                   file: file.path,
                   object: t('validator.obj.registry'),
@@ -999,11 +1010,35 @@ export async function validateModProject(
                   targetType: 'file',
                   targetRef: file.path,
                 });
+              } else {
+                for (const item of regArray) {
+                  if (!item || typeof item !== 'object') continue;
+                  const rec = item as Record<string, unknown>;
+                  if (
+                    isDisallowedGenericDataCategory(rec.category) ||
+                    isDisallowedGenericDataCategory(rec.contentType) ||
+                    isDisallowedGenericDataCategory(rec.type)
+                  ) {
+                    pushIssue('error', 'INVALID_ASSET_CATEGORY', 'data', {
+                      file: file.path,
+                      object: String(rec.id ?? rec.displayName ?? t('validator.obj.registry')),
+                      property: 'contentType',
+                      problem: `Unsupported generic category "data" in ${file.path} for entry "${String(rec.id ?? '?')}". Use a specific canonical contentType (weapon, npc, monster, building, item, etc.).`,
+                      suggestion: 'Replace generic "data" with the entity semantic contentType.',
+                      targetType: 'file',
+                      targetRef: file.path,
+                    });
+                  }
+                }
               }
             } else if (
               Object.values(CONTENT_FILE_PATHS).includes(file.path) ||
               Object.values(EXTENDED_CONFIG_FILE_PATHS).includes(file.path) ||
-              Object.values(SDK_CONFIG_FILE_PATHS).includes(file.path)
+              Object.values(SDK_CONFIG_FILE_PATHS).includes(file.path) ||
+              Object.prototype.hasOwnProperty.call(
+                DATA_CONTENT_FILE_SEMANTIC_TYPES,
+                file.path.toLowerCase()
+              )
             ) {
               if (parsed.schemaVersion !== undefined) {
                 if (!isSupportedContentSchemaVersion(parsed.schemaVersion)) {
@@ -1027,6 +1062,33 @@ export async function validateModProject(
                   if (sv !== null) {
                     detectedSchemaVersion = Math.max(detectedSchemaVersion ?? 0, sv);
                   }
+                }
+              }
+              if (isDisallowedGenericDataCategory(parsed.contentType)) {
+                pushIssue('error', 'INVALID_ASSET_CATEGORY', 'data', {
+                  file: file.path,
+                  object: file.name,
+                  property: 'contentType',
+                  problem: `File "${file.path}" declares unsupported generic contentType "data".`,
+                  suggestion: `Set contentType to "${getSemanticContentTypeForFilePath(file.path) ?? 'the canonical type'}".`,
+                  targetType: 'file',
+                  targetRef: file.path,
+                });
+              } else if (typeof parsed.contentType === 'string' && parsed.contentType.trim()) {
+                const expectedSemantic = getSemanticContentTypeForFilePath(file.path);
+                if (
+                  expectedSemantic &&
+                  !areSemanticContentTypesCompatible(parsed.contentType, expectedSemantic)
+                ) {
+                  pushIssue('error', 'INVALID_ASSET_CATEGORY', 'data', {
+                    file: file.path,
+                    object: file.name,
+                    property: 'contentType',
+                    problem: `File "${file.path}" declares contentType "${parsed.contentType}", which is incompatible with "${expectedSemantic}".`,
+                    suggestion: `Set contentType to "${expectedSemantic}".`,
+                    targetType: 'file',
+                    targetRef: file.path,
+                  });
                 }
               }
               if (!Array.isArray(parsed.entries)) {
@@ -1135,14 +1197,15 @@ export async function validateModProject(
     const assetSpec = getAssetFormatSpec(asset.path);
     const expectedAssetDirCat = getExpectedAssetCategoryForPath(asset.path);
     if (!assetSpec) {
+      const extName = getFileExtension(asset.path) || asset.format || 'unknown';
       pushIssue('warning', 'UNSUPPORTED_ASSET_FORMAT', 'assets', {
         file: asset.path,
         object: asset.name,
         property: 'format',
-        problem: t('validator.unsupportedAssetFormatProblem', {
-          format: asset.format,
+        problem: `${t('validator.unsupportedAssetFormatProblem', {
+          format: extName,
           path: asset.path,
-        }),
+        })} Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .wav, .ogg, .mp3.`,
         suggestion: t('validator.unsupportedAssetFormatSuggestion'),
         targetType: 'asset',
         targetRef: asset.id,
@@ -1280,10 +1343,25 @@ export async function validateModProject(
                 targetRef: asset.id,
               });
             }
+            if (
+              asset.contentType &&
+              parsedWoa3d.contentType &&
+              !areSemanticContentTypesCompatible(asset.contentType, parsedWoa3d.contentType)
+            ) {
+              pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
+                file: asset.path,
+                object: asset.name,
+                property: 'contentType',
+                problem: `Asset "${asset.path}" declares contentType "${asset.contentType}", which conflicts with .woa3d file contentType "${parsedWoa3d.contentType}".`,
+                suggestion: `Align contentType on "${asset.path}" to "${parsedWoa3d.contentType}".`,
+                targetType: 'asset',
+                targetRef: asset.id,
+              });
+            }
           } catch (err) {
             const reason = err instanceof Error ? err.message : 'Invalid WOA3D payload';
             const missingPreset = /preset/i.test(reason);
-            const isCategoryError = /wrong_category|modCategory/i.test(reason);
+            const isCategoryError = /wrong_category|modCategory|contentType|semantic types/i.test(reason);
             pushIssue(
               'error',
               isCategoryError ? 'INVALID_ASSET_CATEGORY' : 'INVALID_3D_MODEL',
@@ -1663,6 +1741,19 @@ export async function validateModProject(
       return;
     }
 
+    if (matchedAsset && !getAssetFormatSpec(matchedAsset.path)) {
+      pushIssue('error', 'UNSUPPORTED_ASSET_FORMAT', 'assets', {
+        file,
+        object: objectLabel,
+        property,
+        problem: `Referenced asset "${matchedAsset.path}" has unsupported format "${getFileExtension(matchedAsset.path) || matchedAsset.format || 'unknown'}". Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .wav, .ogg, .mp3.`,
+        suggestion: 'Replace the asset with a supported format (.woa3d, .glb, .gltf, .obj, .png, .jpg, .wav, .ogg, .mp3).',
+        targetType: 'content',
+        targetRef,
+      });
+      return;
+    }
+
     if (matchedAsset && matchedAsset.type !== expectedType) {
       pushIssue('error', 'INVALID_ASSET_REFERENCE_TYPE', 'assets', {
         file,
@@ -1686,10 +1777,36 @@ export async function validateModProject(
     if (expectedType === '3d-model' && expectedContentKind) {
       const parsedWoa3d = parsedWoa3dByPath.get(trimmed);
       const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
-      if (modelModCategory) {
+      const modelContentType = parsedWoa3d?.contentType ?? matchedAsset?.contentType;
+      if (isDisallowedGenericDataCategory(modelModCategory) || isDisallowedGenericDataCategory(modelContentType)) {
         const allowedCategories =
           getExpectedAssetCategoriesForContentKind(expectedContentKind);
-        if (!allowedCategories.includes(modelModCategory)) {
+        pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
+          file,
+          object: objectLabel,
+          property,
+          problem: `Model "${trimmed}" uses unsupported generic category "data" for ${expectedContentKind}.`,
+          suggestion: t('validator.modelCategoryMismatchSuggestion', {
+            expectedCategories: allowedCategories.join(', '),
+          }),
+          targetType: 'content',
+          targetRef,
+        });
+        return;
+      }
+      if (modelModCategory || modelContentType) {
+        const allowedCategories =
+          getExpectedAssetCategoriesForContentKind(expectedContentKind);
+        const modCatMatches = modelModCategory
+          ? allowedCategories.includes(modelModCategory)
+          : false;
+        const semanticMatches = modelContentType
+          ? areSemanticContentTypesCompatible(modelContentType, expectedContentKind)
+          : false;
+        const isCompatible = modelContentType
+          ? semanticMatches && (!modelModCategory || modCatMatches)
+          : modCatMatches;
+        if (!isCompatible) {
           pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
             file,
             object: objectLabel,
@@ -1698,7 +1815,7 @@ export async function validateModProject(
               property,
               kind: expectedContentKind,
               ref: trimmed,
-              actualCategory: modelModCategory,
+              actualCategory: String(modelModCategory ?? modelContentType),
               expectedCategories: allowedCategories.join(', '),
             }),
             suggestion: t('validator.modelCategoryMismatchSuggestion', {
@@ -2792,55 +2909,80 @@ export async function validateModProject(
   if (registryNodeForChecks?.content?.trim()) {
     try {
       const regJson = JSON.parse(registryNodeForChecks.content) as {
+        content?: Array<Record<string, unknown>>;
         entries?: Array<Record<string, unknown>>;
       };
-      if (Array.isArray(regJson.entries)) {
-        for (const entry of regJson.entries) {
-          if (!entry || typeof entry !== 'object') continue;
-          const modelRef =
-            typeof entry.modelAsset === 'string' ? entry.modelAsset.trim() : '';
-          if (!modelRef || modelRef.startsWith('woa:')) continue;
-          // Entries backed by content data files already validate through their content loops above
-          if (typeof entry.dataFile === 'string' && entry.dataFile.trim()) continue;
+      const allRegistryItems = [
+        ...(Array.isArray(regJson.content) ? regJson.content : []),
+        ...(Array.isArray(regJson.entries) ? regJson.entries : []),
+      ];
+      for (const entry of allRegistryItems) {
+        if (!entry || typeof entry !== 'object') continue;
+        const modelRef =
+          typeof entry.modelAsset === 'string'
+            ? entry.modelAsset.trim()
+            : typeof entry.model === 'string'
+              ? entry.model.trim()
+              : '';
+        if (!modelRef || modelRef.startsWith('woa:')) continue;
+        // Entries backed by content data files already validate through their content loops above
+        if (
+          typeof entry.dataFile === 'string' &&
+          entry.dataFile.trim() &&
+          !isPackageMetadataFilePath(entry.dataFile)
+        ) {
+          continue;
+        }
 
-          const parsedWoa3d = parsedWoa3dByPath.get(modelRef);
-          const matchedAsset = assetByPath.get(modelRef);
-          const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
-          if (!modelModCategory) continue;
+        const parsedWoa3d = parsedWoa3dByPath.get(modelRef);
+        const matchedAsset = assetByPath.get(modelRef);
+        const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
+        const modelContentType = parsedWoa3d?.contentType ?? matchedAsset?.contentType;
+        if (!modelModCategory && !modelContentType) continue;
 
-          const entryLabel =
-            (typeof entry.displayName === 'string' && entry.displayName.trim()) ||
-            (typeof entry.id === 'string' && entry.id.trim()) ||
-            modelRef;
-          const rawRegCategory =
-            entry.type === 'asset' ? entry.category : (entry.type ?? entry.category);
-          const expectedCats =
-            entry.type === 'asset'
-              ? (() => {
-                  const norm = normalizeAssetModCategory(entry.category);
-                  return norm ? [norm] : null;
-                })()
-              : getExpectedAssetCategoriesForRegistryCategory(rawRegCategory);
+        const entryLabel =
+          (typeof entry.displayName === 'string' && entry.displayName.trim()) ||
+          (typeof entry.id === 'string' && entry.id.trim()) ||
+          modelRef;
+        const rawRegCategory =
+          entry.type === 'asset'
+            ? entry.contentType ?? entry.category
+            : (entry.contentType ?? entry.type ?? entry.category);
+        if (isDisallowedGenericDataCategory(rawRegCategory)) continue;
 
-          if (expectedCats && !expectedCats.includes(modelModCategory)) {
-            pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
-              file: 'data/registry.json',
-              object: entryLabel,
+        const expectedCats =
+          entry.type === 'asset'
+            ? (() => {
+                const norm = normalizeAssetModCategory(rawRegCategory);
+                return norm ? [norm] : null;
+              })()
+            : getExpectedAssetCategoriesForRegistryCategory(rawRegCategory);
+
+        const modCatMatches =
+          modelModCategory && expectedCats ? expectedCats.includes(modelModCategory) : false;
+        const semanticMatches =
+          modelContentType && rawRegCategory
+            ? areSemanticContentTypesCompatible(modelContentType, rawRegCategory)
+            : false;
+
+        if (expectedCats && !modCatMatches && !semanticMatches) {
+          pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
+            file: 'data/registry.json',
+            object: entryLabel,
+            property: 'modelAsset',
+            problem: t('validator.modelCategoryMismatchProblem', {
               property: 'modelAsset',
-              problem: t('validator.modelCategoryMismatchProblem', {
-                property: 'modelAsset',
-                kind: String(rawRegCategory ?? 'registry'),
-                ref: modelRef,
-                actualCategory: modelModCategory,
-                expectedCategories: expectedCats.join(', '),
-              }),
-              suggestion: t('validator.modelCategoryMismatchSuggestion', {
-                expectedCategories: expectedCats.join(', '),
-              }),
-              targetType: 'file',
-              targetRef: 'data/registry.json',
-            });
-          }
+              kind: String(rawRegCategory ?? 'registry'),
+              ref: modelRef,
+              actualCategory: String(modelModCategory ?? modelContentType),
+              expectedCategories: expectedCats.join(', '),
+            }),
+            suggestion: t('validator.modelCategoryMismatchSuggestion', {
+              expectedCategories: expectedCats.join(', '),
+            }),
+            targetType: 'file',
+            targetRef: 'data/registry.json',
+          });
         }
       }
     } catch {

@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import {
+  areSemanticContentTypesCompatible,
+  CanonicalContentType,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+  isDisallowedGenericDataCategory,
   isSupportedContentSchemaVersion,
+  normalizeCanonicalContentType,
   parseSchemaVersionNumber,
   validateSupportedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
@@ -356,6 +360,8 @@ const ASSET_MOD_CATEGORY_ALIASES: Record<string, AssetModCategory> = {
   consumable: 'Item',
   material: 'Item',
   quest_item: 'Item',
+  resource: 'Item',
+  resources: 'Item',
   character: 'Character',
   characters: 'Character',
   player: 'Character',
@@ -386,6 +392,7 @@ const ASSET_MOD_CATEGORY_ALIASES: Record<string, AssetModCategory> = {
   prop: 'Decoration',
   props: 'Decoration',
   world_object: 'Decoration',
+  world_objects: 'Decoration',
   biome: 'Decoration',
   biomes: 'Decoration',
 };
@@ -401,11 +408,12 @@ const PRESET_TO_ASSET_MOD_CATEGORY: Record<AssetPresetKind, AssetModCategory> = 
 export function normalizeAssetModCategory(raw: unknown): AssetModCategory | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || isDisallowedGenericDataCategory(trimmed)) return null;
   if (VALID_ASSET_MOD_CATEGORY_SET.has(trimmed)) {
     return trimmed as AssetModCategory;
   }
   const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+  if (normalized === 'data') return null;
   return ASSET_MOD_CATEGORY_ALIASES[normalized] ?? null;
 }
 
@@ -437,7 +445,7 @@ export function deriveAssetModCategoryFromContext(options: {
 }
 
 export function getExpectedAssetCategoriesForContentKind(
-  kind: ContentKind | 'world_object'
+  kind: ContentKind | CanonicalContentType
 ): AssetModCategory[] {
   switch (kind) {
     case 'weapon':
@@ -445,12 +453,19 @@ export function getExpectedAssetCategoriesForContentKind(
     case 'armor':
       return ['Item', 'Character', 'Weapon'];
     case 'npc':
+    case 'character':
       return ['NPC', 'Character'];
     case 'monster':
+    case 'creature':
+    case 'animal':
       return ['Monster', 'Animal'];
     case 'building':
+    case 'structure':
+    case 'block':
       return ['Building', 'Decoration'];
     case 'world_object':
+    case 'biome':
+    case 'resource':
       return ['Decoration', 'Building', 'Item'];
     case 'item':
       return ['Item', 'Weapon', 'Decoration'];
@@ -463,6 +478,7 @@ export function getExpectedAssetCategoriesForRegistryCategory(
   rawCategory: unknown
 ): AssetModCategory[] | null {
   if (typeof rawCategory !== 'string' || !rawCategory.trim()) return null;
+  if (isDisallowedGenericDataCategory(rawCategory)) return null;
   const key = rawCategory.trim().toLowerCase().replace(/[\s-]+/g, '_');
   switch (key) {
     case 'weapon':
@@ -487,14 +503,19 @@ export function getExpectedAssetCategoriesForRegistryCategory(
       return ['Animal', 'Monster'];
     case 'building':
     case 'buildings':
+    case 'structure':
+    case 'structures':
     case 'blocks':
     case 'block':
       return ['Building', 'Decoration'];
     case 'world_object':
+    case 'world_objects':
     case 'decoration':
     case 'decorations':
     case 'biomes':
     case 'biome':
+    case 'resource':
+    case 'resources':
       return ['Decoration', 'Building', 'Item'];
     case 'item':
     case 'items':
@@ -545,10 +566,14 @@ export interface ParsedWoa3dAsset {
   schemaVersion?: number;
   id?: string;
   name?: string;
+  path?: string;
   format: 'WOA3D';
+  assetType: 'model3d';
   type: '3d-model';
   category: '3d-model';
-  contentType?: string;
+  contentType?: CanonicalContentType | string;
+  ownerId?: string;
+  ownerIds?: string[];
   preset: AssetPresetKind;
   rawPreset: string;
   modCategory: AssetModCategory;
@@ -570,10 +595,14 @@ const KNOWN_WOA3D_KEYS = new Set([
   'schemaVersion',
   'id',
   'name',
+  'path',
   'format',
+  'assetType',
   'type',
   'category',
   'contentType',
+  'ownerId',
+  'ownerIds',
   'preset',
   'modCategory',
   'pivotMode',
@@ -671,6 +700,17 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
     }
   }
 
+  if (obj.assetType !== undefined) {
+    if (
+      typeof obj.assetType !== 'string' ||
+      (obj.assetType.trim() !== 'model3d' && obj.assetType.trim() !== '3d-model')
+    ) {
+      throw new Error(
+        `Incompatible WOA3D assetType: "${String(obj.assetType)}" (expected "model3d").`
+      );
+    }
+  }
+
   if (obj.type !== undefined) {
     if (typeof obj.type !== 'string' || obj.type.trim() !== '3d-model') {
       throw new Error(`Incompatible WOA3D asset type: "${String(obj.type)}" (expected "3d-model").`);
@@ -693,15 +733,31 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
     ? (rawPreset as AssetPresetKind)
     : 'beacon-pedestal';
 
-  let resolvedContentType: string | undefined;
+  let resolvedContentType: CanonicalContentType | string | undefined;
   if (obj.contentType !== undefined) {
+    if (isDisallowedGenericDataCategory(obj.contentType)) {
+      throw new Error(
+        'Incompatible WOA3D contentType "data": generic "data" is not a valid runtime asset category.'
+      );
+    }
     if (typeof obj.contentType === 'string' && obj.contentType.trim()) {
-      resolvedContentType = obj.contentType.trim();
+      const normalizedCt = normalizeCanonicalContentType(obj.contentType);
+      if (!normalizedCt) {
+        throw new Error(
+          `Unsupported WOA3D contentType "${obj.contentType}".`
+        );
+      }
+      resolvedContentType = normalizedCt;
     }
   }
 
   let modCategory: AssetModCategory;
   if (obj.modCategory !== undefined) {
+    if (isDisallowedGenericDataCategory(obj.modCategory)) {
+      throw new Error(
+        'Incompatible WOA3D modCategory "data": generic "data" is not a valid runtime asset category.'
+      );
+    }
     const normalizedModCat = normalizeAssetModCategory(obj.modCategory);
     if (!normalizedModCat) {
       throw new Error(
@@ -714,6 +770,15 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
       contentType: resolvedContentType,
       preset,
     });
+  }
+
+  if (
+    resolvedContentType &&
+    !areSemanticContentTypesCompatible(modCategory, resolvedContentType)
+  ) {
+    throw new Error(
+      `Incompatible WOA3D semantic types: modCategory "${modCategory}" does not match contentType "${resolvedContentType}".`
+    );
   }
 
   const pivotMode: PivotMode =
@@ -821,15 +886,31 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
         ) as Record<string, string | number | boolean>)
       : undefined;
 
+  const parsedOwnerId =
+    typeof obj.ownerId === 'string' && obj.ownerId.trim() ? obj.ownerId.trim() : undefined;
+  const parsedOwnerIds = Array.isArray(obj.ownerIds)
+    ? Array.from(
+        new Set(
+          obj.ownerIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim())
+        )
+      )
+    : undefined;
+
   return {
     ...(resolvedSchema ? { $schema: resolvedSchema } : {}),
     ...(resolvedSchemaVersion !== undefined ? { schemaVersion: resolvedSchemaVersion } : {}),
     ...(typeof obj.id === 'string' && obj.id.trim() ? { id: obj.id.trim() } : {}),
     ...(typeof obj.name === 'string' && obj.name.trim() ? { name: obj.name.trim() } : {}),
+    ...(typeof obj.path === 'string' && obj.path.trim() ? { path: obj.path.trim() } : {}),
     format: 'WOA3D',
+    assetType: 'model3d',
     type: '3d-model',
     category: '3d-model',
     ...(resolvedContentType ? { contentType: resolvedContentType } : {}),
+    ...(parsedOwnerId ? { ownerId: parsedOwnerId } : {}),
+    ...(parsedOwnerIds && parsedOwnerIds.length > 0 ? { ownerIds: parsedOwnerIds } : {}),
     preset,
     rawPreset,
     modCategory,
@@ -859,9 +940,23 @@ export function serializeWoa3dAsset(
     Partial<
       Pick<
         ModAsset,
-        'id' | 'name' | 'sceneState' | 'locked' | 'hidden' | 'collection' | 'metadata' | 'extensions'
+        | 'id'
+        | 'name'
+        | 'path'
+        | 'contentType'
+        | 'sceneState'
+        | 'locked'
+        | 'hidden'
+        | 'collection'
+        | 'metadata'
+        | 'extensions'
       >
-    > & { schemaVersion?: number; $schema?: string }
+    > & {
+      schemaVersion?: number;
+      $schema?: string;
+      ownerId?: string;
+      ownerIds?: string[];
+    }
 ): string {
   const schemaVersion =
     asset.schemaVersion ??
@@ -871,8 +966,18 @@ export function serializeWoa3dAsset(
     (schemaVersion === 1 ? 'woa.asset3d.v1' : 'woa.asset3d.v2');
   const resolvedModCategory = deriveAssetModCategoryFromContext({
     modCategory: asset.modCategory,
+    contentType: asset.contentType,
     preset: asset.preset,
   });
+  const resolvedContentType =
+    normalizeCanonicalContentType(asset.contentType) ??
+    normalizeCanonicalContentType(resolvedModCategory) ??
+    'model';
+  const ownerIds =
+    asset.ownerIds && asset.ownerIds.length > 0
+      ? Array.from(new Set(asset.ownerIds.filter((id) => id.trim().length > 0)))
+      : undefined;
+  const resolvedOwnerId = asset.ownerId?.trim() || ownerIds?.[0];
 
   const safeExt =
     asset.extensions && typeof asset.extensions === 'object'
@@ -886,9 +991,14 @@ export function serializeWoa3dAsset(
       schemaVersion,
       ...(asset.id ? { id: asset.id } : {}),
       ...(asset.name ? { name: asset.name } : {}),
+      ...(asset.path ? { path: asset.path } : {}),
       format: asset.format || 'WOA3D',
+      assetType: 'model3d',
       type: '3d-model',
       category: '3d-model',
+      contentType: resolvedContentType,
+      ...(resolvedOwnerId ? { ownerId: resolvedOwnerId } : {}),
+      ...(ownerIds && ownerIds.length > 0 ? { ownerIds } : {}),
       preset: asset.preset ?? 'beacon-pedestal',
       modCategory: resolvedModCategory,
       pivotMode: asset.pivotMode ?? 'bottom-center',
@@ -1255,6 +1365,12 @@ export async function importLocalAssetFile(
     const resolvedSchemaVersion =
       parsedWoa3d.schemaVersion ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION;
     const resolvedName = replaceAsset?.name ?? parsedWoa3d.name ?? displayName;
+    const resolvedModCat = replaceAsset?.modCategory ?? parsedWoa3d.modCategory;
+    const resolvedContentType =
+      replaceAsset?.contentType ??
+      normalizeCanonicalContentType(parsedWoa3d.contentType) ??
+      normalizeCanonicalContentType(resolvedModCat) ??
+      'model';
     const serialized = serializeWoa3dAsset({
       $schema:
         parsedWoa3d.$schema ??
@@ -1262,9 +1378,13 @@ export async function importLocalAssetFile(
       schemaVersion: resolvedSchemaVersion,
       id: assetId,
       name: resolvedName,
+      path: targetPath,
       format: 'WOA3D',
       preset: parsedWoa3d.preset,
-      modCategory: replaceAsset?.modCategory ?? parsedWoa3d.modCategory,
+      contentType: resolvedContentType,
+      modCategory: resolvedModCat,
+      ownerId: parsedWoa3d.ownerId,
+      ownerIds: parsedWoa3d.ownerIds,
       pivotMode: replaceAsset?.pivotMode ?? parsedWoa3d.pivotMode,
       collision: replaceAsset?.collision ?? parsedWoa3d.collision,
       transform: parsedWoa3d.transform,
@@ -1283,7 +1403,8 @@ export async function importLocalAssetFile(
       name: resolvedName,
       path: targetPath,
       type: '3d-model',
-      modCategory: replaceAsset?.modCategory ?? parsedWoa3d.modCategory,
+      contentType: resolvedContentType,
+      modCategory: resolvedModCat,
       preset: parsedWoa3d.preset,
       originalFileName: file.name,
       isImported: false,

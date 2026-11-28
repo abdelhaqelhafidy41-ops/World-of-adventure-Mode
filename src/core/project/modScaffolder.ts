@@ -8,6 +8,7 @@ import {
   WOA_PACKAGE_FORMAT_VERSION,
   compareGameVersionTuples,
   isSupportedContentSchemaVersion,
+  normalizeCanonicalContentType,
   parseGameVersion,
   parseSchemaVersionNumber,
   validateMaxGameVersion,
@@ -245,15 +246,20 @@ export function createModProject(input: CreateModInput): ModProject {
   const starterSpec = pickPrimaryAssetForCategories(categories);
   const primaryAssetId = `asset_${Date.now()}_primary`;
 
+  const primaryModCategory = deriveAssetModCategoryFromContext({
+    preset: starterSpec.preset,
+    modCategories: categories,
+  });
+  const primaryContentType =
+    normalizeCanonicalContentType(primaryModCategory) ?? 'model';
+
   const primaryAsset: ModAsset = {
     id: primaryAssetId,
     name: starterSpec.name,
     path: `assets/models/${starterSpec.fileName}`,
     type: '3d-model',
-    modCategory: deriveAssetModCategoryFromContext({
-      preset: starterSpec.preset,
-      modCategories: categories,
-    }),
+    contentType: primaryContentType,
+    modCategory: primaryModCategory,
     preset: starterSpec.preset,
     format: 'WOA3D',
     sizeBytes: 24800,
@@ -281,16 +287,36 @@ export function createModProject(input: CreateModInput): ModProject {
     createdAt: now,
   };
 
+  const starterEntryId = `${modId}:${starterSpec.fileName.replace('.woa3d', '')}`;
   const registryJson = JSON.stringify(
     {
+      $schema: 'woa.registry.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+      format: 'woa.registry.v2',
+      recordType: 'package_registry',
+      role: 'package_metadata',
       modId: manifest.modId,
       categories: manifest.categories,
+      content: [],
+      assets: [
+        {
+          id: primaryAsset.id,
+          assetType: 'model3d',
+          contentType: primaryContentType,
+          modCategory: primaryModCategory,
+          path: primaryAsset.path,
+          ownerId: starterEntryId,
+        },
+      ],
       entries: [
         {
-          id: `${modId}:${starterSpec.fileName.replace('.woa3d', '')}`,
+          id: starterEntryId,
+          type: primaryContentType,
+          contentType: primaryContentType,
+          assetType: 'model3d',
           displayName: starterSpec.name,
-          category: categories[0],
+          category: primaryModCategory,
+          model: primaryAsset.path,
           modelAsset: primaryAsset.path,
           enabled: true,
         },
@@ -407,6 +433,7 @@ ${manifest.description}
       assetId: primaryAsset.id,
       content: serializeWoa3dAsset({
         ...primaryAsset,
+        contentType: primaryContentType,
         schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       }),
       updatedAt: now,
@@ -529,6 +556,7 @@ export function createStarterSampleProject(): ModProject {
     name: 'Skyreach Waystone',
     path: 'assets/models/skyreach_waystone.woa3d',
     type: '3d-model',
+    contentType: 'world_object',
     modCategory: 'Decoration',
     preset: 'crystal-obelisk',
     format: 'WOA3D',
@@ -562,6 +590,7 @@ export function createStarterSampleProject(): ModProject {
     name: 'Expedition Supply Crate',
     path: 'assets/models/expedition_crate.woa3d',
     type: '3d-model',
+    contentType: 'world_object',
     modCategory: 'Decoration',
     preset: 'frontier-crate',
     format: 'WOA3D',

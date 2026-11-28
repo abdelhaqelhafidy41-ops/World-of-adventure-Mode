@@ -43,16 +43,19 @@ import {
   createStarterSampleProject,
 } from '../src/core/project/modScaffolder';
 import {
+  diagnoseWoamodSpawnArchive,
   exportModArchiveBlob,
   generateUniqueExportFilename,
   importModFromFile,
   isDevelopmentOnlyPath,
   parseBackupRecordFile,
   validateBackupRecord,
+  verifyExportedWoamodArchive,
 } from '../src/core/builder/modBuilder';
 import { validateModProject } from '../src/core/validation/modValidator';
 import {
   cloneSpawnConfig,
+  createDefaultArmor,
   createDefaultBuilding,
   createDefaultItem,
   createDefaultModEvent,
@@ -61,6 +64,7 @@ import {
   createDefaultSpawnConfig,
   createDefaultSpawnLocation,
   createDefaultWeapon,
+  createDefaultWorldObject,
   resolveProjectContents,
   syncContentFilesInProject,
   validateContentSpawnConfig,
@@ -1997,5 +2001,362 @@ test('Event validation rejects unsupported multiplayer_authority, script injecti
   assert.equal(remapped.trigger.targetId, 'com.test.renamed:q1');
   assert.equal(remapped.actions[0].targetId, 'com.test.renamed:q1');
   assert.equal(remapped.actions[1].bundleItems?.[0].itemId, 'com.test.renamed:ruby');
+});
+
+// ============================================================================
+// WORLD SPAWN EXPORT SERIALIZATION & ARCHIVE DIAGNOSTICS TESTS
+// ============================================================================
+
+test('E2E Single Custom Weapon Mod: spawnConfig persists through save/reload, compiles to data/spawns.json, survives re-import, and passes archive diagnostics', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.sword_spawn_e2e',
+    name: 'E2E Custom Sword Spawn Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies single custom sword with world spawn config exports cleanly into data/spawns.json.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Weapons'],
+    templateId: 'weapon-pack',
+  });
+  const modId = baseProject.manifest.modId;
+  const initialDb = resolveProjectContents(baseProject);
+
+  const modelAsset =
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'Weapon') ??
+    baseProject.assets.find((a) => a.type === '3d-model');
+  assert.ok(modelAsset, 'Weapon pack should include a 3D model asset');
+
+  const customSword = createDefaultWeapon(
+    modId,
+    new Set(),
+    modelAsset.path,
+    'woa:icons/iron_sword',
+    'woa:sfx/weapon_swing'
+  );
+  customSword.id = `${modId}:sunfire_blade`;
+  customSword.name = 'Sunfire Blade';
+  customSword.spawnConfig = {
+    enabled: true,
+    mode: 'absolute',
+    referenceObjectId: '',
+    locations: [
+      createDefaultSpawnLocation(0, {
+        spawnId: 'sunfire_altar_pedestal',
+        label: 'Sunfire Altar',
+        enabled: true,
+        position: { x: 124.5, y: 18.25, z: -42.75 },
+        rotation: { x: 0, y: 135, z: 0 },
+        scale: { x: 1.25, y: 1.25, z: 1.25 },
+        quantity: 1,
+        conditions: {
+          onNewWorld: true,
+          onWorldLoadIfUnspawned: true,
+          onChunkLoad: true,
+          onPlayerEnterArea: false,
+          enterAreaRadius: 24,
+          biomes: ['desert', 'sun_ruins'],
+          timeOfDay: 'day',
+          weather: 'clear',
+          requiredQuestId: '',
+          worldCondition: '',
+          preventDuplicateOnChunkReload: true,
+        },
+      }),
+    ],
+    behavior: {
+      respawnEnabled: false,
+      respawnDelaySeconds: 120,
+      maxActiveInstances: 1,
+      pickupAvailable: true,
+      visualFloat: true,
+      visualRotate: false,
+    },
+  };
+
+  // No events configured (pure world spawn configuration)
+  const editedDb = {
+    ...initialDb,
+    items: [],
+    weapons: [customSword],
+    spawns: [],
+    events: [],
+  };
+
+  const syncedProject = syncContentFilesInProject(baseProject, editedDb);
+
+  // Check synced project data/spawns.json before even running export
+  const syncedSpawnsNode = syncedProject.files.find((f) => f.path === 'data/spawns.json');
+  assert.ok(syncedSpawnsNode?.content, 'Synced project must contain data/spawns.json');
+  const syncedSpawnsJson = JSON.parse(syncedSpawnsNode.content);
+  assert.equal(syncedSpawnsJson.entries.length, 1);
+  assert.equal(syncedSpawnsJson.worldSpawnCount, 1);
+
+  // Simulate indexedDB save/reload (full JSON clone without shared refs, drop contents cache)
+  const serializedProject = JSON.parse(JSON.stringify(syncedProject)) as typeof syncedProject;
+  delete (serializedProject as { contents?: unknown }).contents;
+  const reloadedProject = syncContentFilesInProject(
+    serializedProject,
+    resolveProjectContents(serializedProject)
+  );
+
+  // Export .woamod
+  const { blob, report } = await exportModArchiveBlob(reloadedProject, 'universal', {
+    confirmWarnings: true,
+  });
+  assert.equal(report.success, true);
+  assert.ok(report.spawnDiagnostics, 'BuildReport must include post-export spawnDiagnostics');
+  assert.equal(report.spawnDiagnostics.valid, true);
+  assert.equal(report.spawnDiagnostics.totalRules, 1);
+  assert.equal(report.spawnDiagnostics.spawnsJsonRuleCount, 1);
+  assert.equal(report.spawnDiagnostics.inlineEntityRuleCount, 1);
+  assert.equal(
+    report.spawnDiagnostics.summaryAr,
+    'يحتوي هذا المود على 1 قاعدة ظهور مخصصة في العالم.'
+  );
+  assert.notEqual(
+    report.spawnDiagnostics.summaryAr,
+    'لا يحتوي هذا المود على قواعد ظهور مخصصة في العالم.'
+  );
+
+  // Inspect actual zip payload
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const modJson = JSON.parse(await zip.file('mod.json')!.async('string'));
+  const spawnsJson = JSON.parse(await zip.file('data/spawns.json')!.async('string'));
+  const weaponsJson = JSON.parse(await zip.file('data/weapons.json')!.async('string'));
+
+  assert.equal(modJson.stats.worldSpawnRuleCount, 1);
+  assert.equal(modJson.stats.totalSpawnRuleCount, 1);
+  assert.equal(spawnsJson.worldSpawnCount, 1);
+  assert.equal(spawnsJson.worldSpawns.length, 1);
+  assert.equal(spawnsJson.entries.length, 1);
+  assert.equal(spawnsJson.entries[0].spawnId, 'sunfire_altar_pedestal');
+  assert.equal(spawnsJson.entries[0].contentId, `${modId}:sunfire_blade`);
+  assert.deepEqual(spawnsJson.entries[0].position, { x: 124.5, y: 18.25, z: -42.75 });
+  assert.deepEqual(spawnsJson.entries[0].rotation, { x: 0, y: 135, z: 0 });
+  assert.deepEqual(spawnsJson.entries[0].scale, { x: 1.25, y: 1.25, z: 1.25 });
+  assert.equal(spawnsJson.entries[0].quantity, 1);
+  assert.deepEqual(spawnsJson.entries[0].conditions.biomes, ['desert', 'sun_ruins']);
+  assert.equal(spawnsJson.entries[0].conditions.timeOfDay, 'day');
+  assert.equal(spawnsJson.entries[0].conditions.weather, 'clear');
+
+  assert.equal(weaponsJson.entries[0].spawnConfig.enabled, true);
+  assert.deepEqual(
+    weaponsJson.entries[0].spawnConfig.locations[0].position,
+    { x: 124.5, y: 18.25, z: -42.75 }
+  );
+
+  // Direct archive verifier
+  const verifiedDiag = await verifyExportedWoamodArchive(blob, reloadedProject);
+  assert.equal(verifiedDiag.totalRules, 1);
+  assert.equal(verifiedDiag.valid, true);
+
+  // Re-import .woamod -> verify round-trip does NOT duplicate spawnConfig into contents.spawns
+  const reimportedFile = new File([await blob.arrayBuffer()], 'e2e_sword_spawn.woamod', {
+    type: 'application/zip',
+  });
+  const reimportedProject = await importModFromFile(reimportedFile);
+  const reimportedDb = resolveProjectContents(reimportedProject);
+  assert.equal(reimportedDb.spawns.length, 0, 'Compiled world spawn rules must not duplicate into standalone spawns');
+  assert.equal(reimportedDb.weapons.length, 1);
+  assert.equal(reimportedDb.weapons[0].spawnConfig?.enabled, true);
+  assert.equal(reimportedDb.weapons[0].spawnConfig?.locations[0].spawnId, 'sunfire_altar_pedestal');
+  assert.deepEqual(reimportedDb.weapons[0].spawnConfig?.locations[0].position, {
+    x: 124.5,
+    y: 18.25,
+    z: -42.75,
+  });
+});
+
+test('Archive spawn diagnostics detect empty data/spawns.json, invalid coords/quantity, duplicate spawnId, and missing target entities', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.broken_spawn_diag',
+    name: 'Broken Spawn Diag Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies archive diagnostics catch broken or empty spawn payloads.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Weapons'],
+    templateId: 'weapon-pack',
+  });
+  const modId = baseProject.manifest.modId;
+  const db = resolveProjectContents(baseProject);
+  const wpn = db.weapons[0];
+  assert.ok(wpn);
+  wpn.spawnConfig = {
+    ...createDefaultSpawnConfig('weapon'),
+    enabled: true,
+  };
+  wpn.spawnConfig.locations[0].spawnId = 'altar_bad_check';
+  const synced = syncContentFilesInProject(baseProject, { ...db, weapons: [wpn] });
+  const { blob } = await exportModArchiveBlob(synced, 'universal', { confirmWarnings: true });
+
+  // Case A: Simulate the historical bug — data/spawns.json stripped to entries: []
+  const brokenEmptyZip = await JSZip.loadAsync(await blob.arrayBuffer());
+  brokenEmptyZip.file(
+    'data/spawns.json',
+    JSON.stringify({
+      $schema: 'woa.content.v1',
+      schemaVersion: 2,
+      modId,
+      contentType: 'spawn',
+      entries: [],
+    })
+  );
+  const emptyDiag = await diagnoseWoamodSpawnArchive(brokenEmptyZip, synced);
+  assert.equal(emptyDiag.valid, false);
+  assert.equal(emptyDiag.totalRules, 0);
+  assert.equal(emptyDiag.spawnsJsonRuleCount, 0);
+  assert.equal(emptyDiag.inlineEntityRuleCount, 1);
+  assert.equal(emptyDiag.summaryAr, 'لا يحتوي هذا المود على قواعد ظهور مخصصة في العالم.');
+  assert.ok(emptyDiag.errors.some((e) => e.includes('not serialized into data/spawns.json')));
+  await assert.rejects(() => verifyExportedWoamodArchive(brokenEmptyZip, synced));
+
+  // Case B: Invalid quantity (0), duplicate spawnId, and missing contentId inside data/spawns.json
+  const corruptedZip = await JSZip.loadAsync(await blob.arrayBuffer());
+  corruptedZip.file(
+    'data/spawns.json',
+    JSON.stringify({
+      $schema: 'woa.content.v1',
+      schemaVersion: 2,
+      modId,
+      contentType: 'spawn',
+      entries: [
+        {
+          id: `${modId}:dup_rule`,
+          spawnId: 'dup_rule',
+          ruleSource: 'content_spawn_config',
+          contentId: wpn.id,
+          contentType: 'weapon',
+          enabled: true,
+          position: { x: 1, y: 2, z: 3 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+          quantity: 0,
+        },
+        {
+          id: `${modId}:dup_rule_2`,
+          spawnId: 'dup_rule',
+          ruleSource: 'content_spawn_config',
+          contentId: `${modId}:ghost_missing_entity`,
+          contentType: 'weapon',
+          enabled: true,
+          position: { x: 'bad', y: 2, z: 3 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 0, y: 1, z: 1 },
+          quantity: 1,
+        },
+      ],
+    })
+  );
+  const corruptDiag = await diagnoseWoamodSpawnArchive(corruptedZip);
+  assert.equal(corruptDiag.valid, false);
+  assert.ok(corruptDiag.errors.some((e) => e.includes('invalid quantity')));
+  assert.ok(corruptDiag.errors.some((e) => e.includes('Duplicate spawnId')));
+  assert.ok(corruptDiag.errors.some((e) => e.includes('missing packaged contentId')));
+  assert.ok(corruptDiag.errors.some((e) => e.includes('non-finite coordinates')));
+  assert.ok(corruptDiag.errors.some((e) => e.includes('invalid scale')));
+});
+
+test('Multi-entity generic world spawn export covers all supported types and excludes disabled configs from active rules while keeping entity data', async () => {
+  const baseProject = createModProject({
+    modId: 'com.test.multi_spawn_types',
+    name: 'Multi Spawn Types Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies generic world spawn compilation across item, weapon, armor, npc, monster, building, world_object.',
+    supportedGameVersion: '1.1.25',
+    categories: ['Items', 'Weapons', 'Entities', 'Blocks'],
+    templateId: 'complete-mod',
+  });
+  const modId = baseProject.manifest.modId;
+  const db = resolveProjectContents(baseProject);
+
+  const findModel = (cat: string) =>
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === cat)?.path ??
+    baseProject.assets.find((a) => a.type === '3d-model')?.path ??
+    'woa:models/crate.glb';
+
+  const makeSpawn = (
+    kind: 'item' | 'weapon' | 'armor' | 'npc' | 'monster' | 'building' | 'world_object',
+    spawnId: string,
+    x: number,
+    enabled = true
+  ) => {
+    const cfg = createDefaultSpawnConfig(kind, { x, y: 2, z: -x });
+    cfg.enabled = enabled;
+    cfg.locations[0].spawnId = spawnId;
+    return cfg;
+  };
+
+  const item = createDefaultItem(modId, new Set(), 'woa:icons/relic_gem');
+  item.spawnConfig = makeSpawn('item', 'spawn_item_active', 10, true);
+
+  const weapon = createDefaultWeapon(
+    modId,
+    new Set(),
+    findModel('Weapon'),
+    'woa:icons/relic_gem',
+    'woa:sfx/weapon_swing'
+  );
+  weapon.spawnConfig = makeSpawn('weapon', 'spawn_weapon_active', 20, true);
+
+  const armor = createDefaultArmor(
+    modId,
+    new Set(),
+    findModel('Armor'),
+    'woa:icons/relic_gem'
+  );
+  armor.spawnConfig = makeSpawn('armor', 'spawn_armor_disabled', 30, false); // disabled -> should stay on armor, not compile to active spawns
+
+  const npc = createDefaultNpc(modId, new Set(), findModel('NPC'));
+  npc.spawnConfig = makeSpawn('npc', 'spawn_npc_active', 40, true);
+
+  const monster = createDefaultMonster(modId, new Set(), findModel('Monster'));
+  monster.spawnConfig = makeSpawn('monster', 'spawn_monster_active', 50, true);
+
+  const building = createDefaultBuilding(modId, new Set(), findModel('Building'));
+  building.spawnConfig = makeSpawn('building', 'spawn_building_active', 60, true);
+
+  const worldObject = createDefaultWorldObject(modId, new Set(), findModel('Building'));
+  worldObject.spawnConfig = makeSpawn('world_object', 'spawn_wobj_active', 70, true);
+
+  const nextDb = {
+    ...db,
+    items: [item],
+    weapons: [weapon],
+    armor: [armor],
+    npcs: [npc],
+    monsters: [monster],
+    buildings: [building],
+    worldObjects: [worldObject],
+    spawns: [],
+  };
+
+  const synced = syncContentFilesInProject(baseProject, nextDb);
+  const valReport = await validateModProject(synced, [synced], 'universal');
+  assert.equal(valReport.errorCount, 0, JSON.stringify(valReport.issues));
+
+  const { blob, report } = await exportModArchiveBlob(synced, 'universal', {
+    confirmWarnings: true,
+  });
+  assert.equal(report.success, true);
+  assert.equal(report.spawnDiagnostics?.valid, true);
+  // 6 active rules (item, weapon, npc, monster, building, world_object); armor is disabled
+  assert.equal(report.spawnDiagnostics?.totalRules, 6);
+  assert.equal(
+    report.spawnDiagnostics?.summaryAr,
+    'يحتوي هذا المود على 6 قواعد ظهور مخصصة في العالم.'
+  );
+
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const spawnsJson = JSON.parse(await zip.file('data/spawns.json')!.async('string'));
+  const armorJson = JSON.parse(await zip.file('data/armor.json')!.async('string'));
+  assert.equal(spawnsJson.entries.length, 6);
+  assert.equal(spawnsJson.worldSpawnCount, 6);
+  assert.equal(armorJson.entries[0].spawnConfig.enabled, false);
+  assert.equal(
+    armorJson.entries[0].spawnConfig.locations[0].spawnId,
+    'spawn_armor_disabled'
+  );
 });
 

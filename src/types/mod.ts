@@ -1,5 +1,5 @@
 import type { AppLanguage, LocalizedTextMap } from '@/src/i18n/types';
-import type { ModContentDatabase } from './content';
+import type { ModContentDatabase, SpawnLocationConditions, SpawnVec3 } from './content';
 export * from './content';
 
 export type ModCategory =
@@ -450,6 +450,37 @@ export interface PrunedBuildFile {
   reason: 'dev-only' | 'unused-asset' | 'unsupported-format';
 }
 
+export interface WoamodSpawnDiagnosticRule {
+  spawnId: string;
+  ruleSource: 'content_spawn_config' | 'entity_inline' | 'spawn_definition';
+  contentId: string;
+  contentType: string;
+  contentName?: string;
+  enabled: boolean;
+  mode: string;
+  position: SpawnVec3;
+  rotation: SpawnVec3;
+  scale: SpawnVec3;
+  quantity: number;
+  conditionsSummary: string;
+  conditions: Partial<SpawnLocationConditions>;
+  sourceFiles: string[];
+}
+
+export interface WoamodSpawnArchiveDiagnostics {
+  modId: string;
+  modName: string;
+  totalRules: number;
+  spawnsJsonRuleCount: number;
+  inlineEntityRuleCount: number;
+  standaloneSpawnCount: number;
+  rules: WoamodSpawnDiagnosticRule[];
+  errors: string[];
+  valid: boolean;
+  summaryAr: string;
+  summaryEn: string;
+}
+
 export interface BuildReport {
   id: string;
   modName: string;
@@ -475,6 +506,7 @@ export interface BuildReport {
   prunedFiles: PrunedBuildFile[];
   packagedPaths: string[];
   validationReport?: ModValidationReport;
+  spawnDiagnostics?: WoamodSpawnArchiveDiagnostics;
 }
 
 export interface ProjectBackupRecord {

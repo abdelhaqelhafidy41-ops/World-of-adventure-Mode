@@ -13,6 +13,7 @@ import {
   BehaviorGraphDefinition,
   BuildingCategory,
   BuildingDefinition,
+  CompiledWorldSpawnRule,
   ContentKind,
   ContentSpawnBehavior,
   ContentSpawnConfig,
@@ -635,12 +636,12 @@ export function cloneSpawnConfig(
 }
 
 function readNumOrFallback(raw: unknown, fallback: number): number {
-  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'number') return Object.is(raw, -0) ? 0 : raw;
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = Number(raw);
-    return parsed;
+    return Object.is(parsed, -0) ? 0 : parsed;
   }
-  return fallback;
+  return Object.is(fallback, -0) ? 0 : fallback;
 }
 
 export function normalizeContentSpawnConfig(
@@ -2181,6 +2182,15 @@ export function serializeContentEntryForExport<T extends WoAContentBase>(
     });
   }
 
+  if (cloned.spawnConfig !== undefined) {
+    const normSpawn = normalizeContentSpawnConfig(cloned.spawnConfig);
+    if (normSpawn) {
+      cloned.spawnConfig = normSpawn;
+    } else {
+      delete cloned.spawnConfig;
+    }
+  }
+
   if (Object.keys(localizedBlock).length > 0) {
     cloned.localized = localizedBlock;
   }
@@ -2205,6 +2215,127 @@ type ContentArrayMap = {
   building: ModContentDatabase['buildings'];
   spawn: ModContentDatabase['spawns'];
 };
+
+export function collectCompiledWorldSpawnRules(
+  modId: string,
+  contents: ModContentDatabase
+): CompiledWorldSpawnRule[] {
+  const rules: CompiledWorldSpawnRule[] = [];
+  const collections: Array<{
+    kind: WorldSpawnContentKind;
+    entries: Array<{
+      id: string;
+      name: string;
+      spawnConfig?: ContentSpawnConfig;
+    }>;
+  }> = [
+    { kind: 'item', entries: contents.items },
+    { kind: 'weapon', entries: contents.weapons },
+    { kind: 'armor', entries: contents.armor },
+    { kind: 'npc', entries: contents.npcs },
+    { kind: 'monster', entries: contents.monsters },
+    { kind: 'building', entries: contents.buildings },
+    { kind: 'world_object', entries: contents.worldObjects ?? [] },
+  ];
+
+  for (const { kind, entries } of collections) {
+    for (const entry of entries) {
+      if (!entry.spawnConfig) continue;
+      const norm = normalizeContentSpawnConfig(entry.spawnConfig);
+      if (!norm || !norm.enabled) continue;
+      for (const loc of norm.locations ?? []) {
+        if (loc.enabled === false) continue;
+        const cleanSpawnId = (loc.spawnId || '').trim() || `spawn_loc_${rules.length + 1}`;
+        const namespacedRuleId = cleanSpawnId.includes(':')
+          ? cleanSpawnId
+          : `${modId}:${cleanSpawnId}`;
+        const label = (loc.label || '').trim() || entry.name || cleanSpawnId;
+        const biomes = [...(loc.conditions?.biomes ?? [])];
+        const respawnEnabled = Boolean(norm.behavior?.respawnEnabled);
+        const respawnDelay =
+          typeof norm.behavior?.respawnDelaySeconds === 'number' &&
+          Number.isFinite(norm.behavior.respawnDelaySeconds)
+            ? norm.behavior.respawnDelaySeconds
+            : 120;
+
+        rules.push({
+          id: namespacedRuleId,
+          spawnId: cleanSpawnId,
+          ruleSource: 'content_spawn_config',
+          spawnType: 'world_spawn',
+          contentType: kind,
+          contentId: entry.id,
+          entityId: entry.id,
+          contentName: entry.name || entry.id,
+          name: label,
+          description: `World spawn rule for ${entry.name || entry.id} (${cleanSpawnId})`,
+          enabled: true,
+          mode: norm.mode,
+          referenceObjectId: norm.referenceObjectId ?? '',
+          label,
+          position: { ...loc.position },
+          rotation: { ...loc.rotation },
+          scale: { ...loc.scale },
+          quantity: loc.quantity,
+          ...(loc.area ? { area: { ...loc.area } } : {}),
+          ...(norm.behavior ? { behavior: { ...norm.behavior } } : {}),
+          conditions: {
+            ...loc.conditions,
+            biomes,
+          },
+          spawnPoints: [
+            {
+              id: cleanSpawnId,
+              label,
+              x: loc.position.x,
+              y: loc.position.y,
+              z: loc.position.z,
+              radius: loc.area?.minDistance ?? 2,
+              yawDeg: loc.rotation.y,
+            },
+          ],
+          biomes,
+          timeOfDay: loc.conditions?.timeOfDay ?? 'any',
+          weather: loc.conditions?.weather ?? 'any',
+          minPlayerLevel: 1,
+          maxPlayerLevel: 100,
+          maxPopulation: loc.quantity,
+          groupMin: loc.quantity,
+          groupMax: loc.quantity,
+          respawn: {
+            enabled: respawnEnabled,
+            delaySeconds: respawnDelay,
+          },
+        });
+      }
+    }
+  }
+
+  return rules;
+}
+
+export function serializeSpawnsFile(
+  modId: string,
+  contents: ModContentDatabase
+): string {
+  const standaloneEntries = (contents.spawns ?? []).map((e) =>
+    serializeContentEntryForExport(e)
+  );
+  const worldSpawns = collectCompiledWorldSpawnRules(modId, contents);
+  return JSON.stringify(
+    {
+      $schema: 'woa.content.v1',
+      schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+      modId,
+      contentType: 'spawn',
+      worldSpawnCount: worldSpawns.length,
+      worldSpawns,
+      entries: [...standaloneEntries, ...worldSpawns],
+    },
+    null,
+    2
+  );
+}
 
 export function serializeContentFile<K extends ContentKind>(
   kind: K,
@@ -2481,6 +2612,8 @@ export function buildStandardRegistryJson(
       enabled: true,
     }));
 
+  const compiledWorldSpawns = collectCompiledWorldSpawnRules(manifest.modId, contents);
+
   return JSON.stringify(
     {
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
@@ -2498,6 +2631,8 @@ export function buildStandardRegistryJson(
         recipes: contents.recipes.length,
         buildings: contents.buildings.length,
         spawns: contents.spawns.length,
+        worldSpawnRules: compiledWorldSpawns.length,
+        totalSpawnRules: contents.spawns.length + compiledWorldSpawns.length,
         worldObjects: worldObjects.length,
         lootTables: lootTables.length,
         dialogues: dialogues.length,
@@ -2533,6 +2668,7 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
   try {
     const parsed = JSON.parse(rawContent) as {
       entries?: (Partial<T> & {
+        ruleSource?: string;
         localized?: {
           name?: LocalizedTextMap;
           description?: LocalizedTextMap;
@@ -2541,7 +2677,11 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
       })[];
     };
     if (!Array.isArray(parsed.entries)) return [];
-    return parsed.entries.map((item, idx) => {
+    const filteredEntries =
+      prefix === 'spawn'
+        ? parsed.entries.filter((entry) => entry?.ruleSource !== 'content_spawn_config')
+        : parsed.entries;
+    return filteredEntries.map((item, idx) => {
       const nameMerged = mergeLocalizedField(
         item.name,
         item.translations?.name ?? item.localized?.name
@@ -2755,7 +2895,7 @@ export function resolveProjectContents(project: ModProject): ModContentDatabase 
     };
   }
 
-  return {
+  const hydratedDb: ModContentDatabase = {
     items: hydrateEntriesFromJson<ItemDefinition>(byPath.get(CONTENT_FILE_PATHS.item), 'item'),
     weapons: hydrateEntriesFromJson<WeaponDefinition>(byPath.get(CONTENT_FILE_PATHS.weapon), 'weapon'),
     armor: hydrateEntriesFromJson<ArmorDefinition>(byPath.get(CONTENT_FILE_PATHS.armor), 'armor'),
@@ -2781,6 +2921,66 @@ export function resolveProjectContents(project: ModProject): ModContentDatabase 
     visualLogicGraphs: hydrateEntriesFromJson<VisualLogicGraphDefinition>(byPath.get(SDK_CONFIG_FILE_PATHS.logic_graph), 'logic'),
     events: hydrateEntriesFromJson<ModEventDefinition>(byPath.get(SDK_CONFIG_FILE_PATHS.event), 'event'),
   };
+
+  // Fallback hydration: if an imported .woamod stores compiled world spawns in data/spawns.json
+  // for an entity that did not carry inline spawnConfig, reattach normalized spawnConfig cleanly.
+  const rawSpawnsFile = byPath.get(CONTENT_FILE_PATHS.spawn);
+  if (rawSpawnsFile) {
+    try {
+      const parsedSpawns = JSON.parse(rawSpawnsFile) as {
+        worldSpawns?: Array<Record<string, unknown>>;
+        entries?: Array<Record<string, unknown>>;
+      };
+      const compiledRules = [
+        ...(Array.isArray(parsedSpawns.worldSpawns) ? parsedSpawns.worldSpawns : []),
+        ...(Array.isArray(parsedSpawns.entries)
+          ? parsedSpawns.entries.filter((e) => e?.ruleSource === 'content_spawn_config')
+          : []),
+      ];
+      if (compiledRules.length > 0) {
+        const groupedByContentId = new Map<string, Array<Record<string, unknown>>>();
+        const seenSpawnIds = new Set<string>();
+        for (const r of compiledRules) {
+          const cid = typeof r.contentId === 'string' ? r.contentId : typeof r.entityId === 'string' ? r.entityId : '';
+          const sid = typeof r.spawnId === 'string' ? r.spawnId : '';
+          if (!cid || (sid && seenSpawnIds.has(sid))) continue;
+          if (sid) seenSpawnIds.add(sid);
+          const list = groupedByContentId.get(cid) ?? [];
+          list.push(r);
+          groupedByContentId.set(cid, list);
+        }
+        const attachMissingSpawn = <T extends { id: string; spawnConfig?: ContentSpawnConfig }>(
+          arr: T[]
+        ) => {
+          for (const item of arr) {
+            if (item.spawnConfig) continue;
+            const matching = groupedByContentId.get(item.id);
+            if (!matching || matching.length === 0) continue;
+            const first = matching[0];
+            const rebuilt = normalizeContentSpawnConfig({
+              enabled: true,
+              mode: typeof first.mode === 'string' ? first.mode : 'absolute',
+              referenceObjectId: typeof first.referenceObjectId === 'string' ? first.referenceObjectId : '',
+              behavior: first.behavior,
+              locations: matching,
+            });
+            if (rebuilt) item.spawnConfig = rebuilt;
+          }
+        };
+        attachMissingSpawn(hydratedDb.items);
+        attachMissingSpawn(hydratedDb.weapons);
+        attachMissingSpawn(hydratedDb.armor);
+        attachMissingSpawn(hydratedDb.npcs);
+        attachMissingSpawn(hydratedDb.monsters);
+        attachMissingSpawn(hydratedDb.buildings);
+        if (hydratedDb.worldObjects) attachMissingSpawn(hydratedDb.worldObjects);
+      }
+    } catch {
+      // ignore invalid spawns json fallback
+    }
+  }
+
+  return hydratedDb;
 }
 
 export function syncContentFilesInProject(
@@ -2814,7 +3014,7 @@ export function syncContentFilesInProject(
     [CONTENT_FILE_PATHS.quest, serializeContentFile('quest', modId, normalizedContents.quests)],
     [CONTENT_FILE_PATHS.recipe, serializeContentFile('recipe', modId, normalizedContents.recipes)],
     [CONTENT_FILE_PATHS.building, serializeContentFile('building', modId, normalizedContents.buildings)],
-    [CONTENT_FILE_PATHS.spawn, serializeContentFile('spawn', modId, normalizedContents.spawns)],
+    [CONTENT_FILE_PATHS.spawn, serializeSpawnsFile(modId, normalizedContents)],
     [
       EXTENDED_CONFIG_FILE_PATHS.animation,
       serializeExtendedConfigFile('animation', modId, normalizedContents.animations ?? []),

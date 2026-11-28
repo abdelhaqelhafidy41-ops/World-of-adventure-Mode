@@ -442,6 +442,7 @@ export default function App() {
       const filtered = prev.filter((p) => p.id !== imported.id);
       return [imported, ...filtered];
     });
+    setSavedSnapshots((prev) => ({ ...prev, [imported.id]: imported }));
     setActiveProjectId(imported.id);
     setLastBuild(null);
     setActiveView('workspace');
@@ -1655,12 +1656,18 @@ export default function App() {
   }, [activeProject, handleCreateBackup]);
 
   const handleSaveBeforeExport = useCallback(async () => {
-    if (!activeProject) return;
-    const snapshot = activeProject;
-    await saveProject(snapshot);
+    const latest =
+      projectsRef.current.find((p) => p.id === activeProjectId) ?? activeProject;
+    if (!latest) return;
+    const synced = syncContentFilesInProject(
+      latest,
+      resolveProjectContents(latest)
+    );
+    await saveProject(synced);
+    setProjects((prev) => prev.map((p) => (p.id === synced.id ? synced : p)));
     setLastSavedAt(formatTimestamp());
-    setSavedSnapshots((prev) => ({ ...prev, [snapshot.id]: snapshot }));
-  }, [activeProject]);
+    setSavedSnapshots((prev) => ({ ...prev, [synced.id]: synced }));
+  }, [activeProject, activeProjectId]);
 
   useBackNavigation(() => {
     if (createOpen) {

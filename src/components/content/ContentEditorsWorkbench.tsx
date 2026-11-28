@@ -76,6 +76,7 @@ import {
   NPC_BEHAVIOR_TYPES,
   serializeContentFile,
   serializeExtendedConfigFile,
+  serializeSpawnsFile,
   validateAllContents,
   validateAnimationConfig,
   validateAudioConfig,
@@ -1108,7 +1109,7 @@ export const ContentEditorsWorkbench: React.FC<ContentEditorsWorkbenchProps> = (
       case 'building':
         return serializeContentFile('building', modId, contents.buildings);
       case 'spawn':
-        return serializeContentFile('spawn', modId, contents.spawns);
+        return serializeSpawnsFile(modId, contents);
       case 'animation':
         return serializeExtendedConfigFile('animation', modId, contents.animations ?? []);
       case 'audio':

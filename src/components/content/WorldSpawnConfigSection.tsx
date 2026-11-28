@@ -100,8 +100,7 @@ const CoordNumberInput: React.FC<CoordNumberInputProps> = ({
       trimmed === '+' ||
       trimmed === '.' ||
       trimmed === '-.' ||
-      trimmed === '+.' ||
-      trimmed.endsWith('.')
+      trimmed === '+.'
     ) {
       return;
     }
@@ -161,6 +160,11 @@ const CoordNumberInput: React.FC<CoordNumberInputProps> = ({
               const clean = Object.is(clamped, -0) ? 0 : clamped;
               setDraft(String(clean));
               if (clean !== value) onChange(clean);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              (e.currentTarget as HTMLInputElement).blur();
             }
           }}
           onChange={(e) => commitText(e.target.value)}

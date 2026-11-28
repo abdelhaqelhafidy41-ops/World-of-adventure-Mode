@@ -26,13 +26,16 @@ import {
   EXTENDED_CONFIG_FILE_PATHS,
   SDK_CONFIG_FILE_PATHS,
   buildStandardRegistryJson,
+  collectCompiledWorldSpawnRules,
   extractObjectPart,
+  normalizeContentSpawnConfig,
   resolveProjectContents,
   serializeContentEntryForExport,
   serializeContentFile,
   serializeExtendedConfigFile,
   serializeLoadOrderFile,
   serializeSdkConfigFile,
+  serializeSpawnsFile,
   syncContentFilesInProject,
 } from '@/src/core/content/contentRegistry';
 import {
@@ -73,6 +76,7 @@ import {
   BuildDiagnostic,
   BuildPipelineStep,
   BuildReport,
+  ContentSpawnConfig,
   ModAsset,
   ModCompatibilityInfo,
   ModContentDatabase,
@@ -81,16 +85,23 @@ import {
   ModProject,
   ProjectBackupRecord,
   PrunedBuildFile,
+  SpawnLocationConditions,
   TargetPlatform,
+  WoamodSpawnArchiveDiagnostics,
+  WoamodSpawnDiagnosticRule,
 } from '@/src/types/mod';
 
 export class ExportBlockedError extends Error {
   report: BuildReport;
   constructor(report: BuildReport) {
+    const spawnVerificationFailure = report.diagnostics?.find(
+      (d) => d.level === 'error' && d.code === 'EXPORT_SPAWN_VERIFICATION_FAILED'
+    );
+    const errorCount = report.validationReport?.errorCount ?? 0;
     super(
-      t('builder.errBlocked', {
-        errors: report.validationReport?.errorCount ?? 1,
-      })
+      errorCount > 0
+        ? t('builder.errBlocked', { errors: errorCount })
+        : spawnVerificationFailure?.message ?? t('builder.errBlocked', { errors: 1 })
     );
     this.name = 'ExportBlockedError';
     this.report = report;
@@ -652,7 +663,12 @@ function buildRuntimeModJson(
   targetPlatform: TargetPlatform,
   builtAt: string,
   localizationFiles: string[],
-  counts: { assets: number; objects: number },
+  counts: {
+    assets: number;
+    objects: number;
+    worldSpawnRules: number;
+    totalSpawnRules: number;
+  },
   compatibility: ModCompatibilityInfo
 ): string {
   const localizedName = buildLocalizedExportMap(
@@ -740,6 +756,8 @@ function buildRuntimeModJson(
       stats: {
         assetCount: counts.assets,
         registeredObjectCount: counts.objects,
+        worldSpawnRuleCount: counts.worldSpawnRules,
+        totalSpawnRuleCount: counts.totalSpawnRules,
       },
       builtAt,
       createdAt: manifest.createdAt,
@@ -1069,7 +1087,7 @@ async function runBuildPipeline(
   );
   zipEntries.set(
     'data/spawns.json',
-    rewriteAudioRefsToSounds(serializeContentFile('spawn', project.manifest.modId, contents.spawns))
+    rewriteAudioRefsToSounds(serializeSpawnsFile(project.manifest.modId, contents))
   );
   zipEntries.set(
     EXTENDED_CONFIG_FILE_PATHS.animation,
@@ -1187,6 +1205,12 @@ async function runBuildPipeline(
   const finalLocalizationFiles = Array.from(new Set(localizationFiles));
 
   // Step 3: Generate mod.json
+  const compiledWorldSpawns = collectCompiledWorldSpawnRules(
+    project.manifest.modId,
+    contents
+  );
+  const totalSpawnRuleCount = compiledWorldSpawns.length + contents.spawns.length;
+
   const modJsonText = rewriteAudioRefsToSounds(
     buildRuntimeModJson(
       project.manifest,
@@ -1196,6 +1220,8 @@ async function runBuildPipeline(
       {
         assets: collectedAssetArchivePaths.size,
         objects: registeredObjectCount,
+        worldSpawnRules: compiledWorldSpawns.length,
+        totalSpawnRules: totalSpawnRuleCount,
       },
       compatibility
     )
@@ -1396,6 +1422,53 @@ async function runBuildPipeline(
     }),
   });
 
+  const spawnDiagnostics = await diagnoseWoamodSpawnArchive(blob, project);
+  if (!spawnDiagnostics.valid) {
+    for (const spawnErr of spawnDiagnostics.errors) {
+      diagnostics.push({
+        level: 'error',
+        code: 'EXPORT_SPAWN_VERIFICATION_FAILED',
+        path: 'data/spawns.json',
+        message: spawnErr,
+      });
+    }
+    pipelineSteps.push({
+      step: 9,
+      label: t('builder.step9.label', { filename: packageFileName }),
+      status: 'failed',
+      detail: spawnDiagnostics.errors[0] ?? 'Archive spawn verification failed.',
+    });
+
+    const blockedReport: BuildReport = {
+      id: `build_${Date.now()}`,
+      modName: project.manifest.name,
+      modId: project.manifest.modId,
+      version: project.manifest.version,
+      targetPlatform,
+      success: false,
+      buildStatus: 'blocked',
+      packageFileName,
+      timestamp: builtAt,
+      durationMs: Math.max(12, Math.round(performance.now() - start)),
+      fileCount: zipEntries.size,
+      assetCount: collectedAssetArchivePaths.size,
+      registeredObjectCount,
+      excludedAssetCount: prunedFiles.length,
+      estimatedBundleBytes: uncompressedBytes,
+      packagedBytes: 0,
+      dependencies,
+      compatibility,
+      warnings,
+      diagnostics,
+      pipelineSteps,
+      prunedFiles,
+      packagedPaths,
+      validationReport,
+      spawnDiagnostics,
+    };
+    return { report: blockedReport, blob: null };
+  }
+
   const sizeKb = (blob.size / 1024).toFixed(1);
   pipelineSteps.push({
     step: 9,
@@ -1444,10 +1517,568 @@ async function runBuildPipeline(
     prunedFiles,
     packagedPaths,
     validationReport,
+    spawnDiagnostics,
   };
 
   return { report, blob };
 }
+
+function formatSpawnRuleCountSummary(count: number): {
+  summaryAr: string;
+  summaryEn: string;
+} {
+  if (count === 0) {
+    return {
+      summaryAr: 'لا يحتوي هذا المود على قواعد ظهور مخصصة في العالم.',
+      summaryEn: 'This mod contains no custom world spawn rules.',
+    };
+  }
+  if (count === 1) {
+    return {
+      summaryAr: 'يحتوي هذا المود على 1 قاعدة ظهور مخصصة في العالم.',
+      summaryEn: 'This mod contains 1 custom world spawn rule.',
+    };
+  }
+  if (count <= 10) {
+    return {
+      summaryAr: `يحتوي هذا المود على ${count} قواعد ظهور مخصصة في العالم.`,
+      summaryEn: `This mod contains ${count} custom world spawn rules.`,
+    };
+  }
+  return {
+    summaryAr: `يحتوي هذا المود على ${count} قاعدة ظهور مخصصة في العالم.`,
+    summaryEn: `This mod contains ${count} custom world spawn rules.`,
+  };
+}
+
+function formatSpawnConditionsSummary(conditions?: Partial<SpawnLocationConditions>): string {
+  if (!conditions) return '—';
+  const parts: string[] = [];
+  if (Array.isArray(conditions.biomes) && conditions.biomes.length > 0) {
+    parts.push(`biomes:${conditions.biomes.join(',')}`);
+  }
+  if (conditions.timeOfDay && conditions.timeOfDay !== 'any') {
+    parts.push(`time:${conditions.timeOfDay}`);
+  }
+  if (conditions.weather && conditions.weather !== 'any') {
+    parts.push(`weather:${conditions.weather}`);
+  }
+  if (conditions.preventDuplicateOnChunkReload) {
+    parts.push('no-dup');
+  }
+  if (conditions.requiredQuestId) {
+    parts.push(`quest:${conditions.requiredQuestId}`);
+  }
+  if (conditions.worldCondition) {
+    parts.push(`cond:${conditions.worldCondition}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'any';
+}
+
+function approxVec3Equal(
+  a: { x: number; y: number; z: number } | undefined,
+  b: { x: number; y: number; z: number } | undefined
+): boolean {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.x - b.x) < 1e-4 &&
+    Math.abs(a.y - b.y) < 1e-4 &&
+    Math.abs(a.z - b.z) < 1e-4
+  );
+}
+
+export async function diagnoseWoamodSpawnArchive(
+  archiveSource: Blob | ArrayBuffer | Uint8Array | JSZip,
+  expectedProject?: ModProject
+): Promise<WoamodSpawnArchiveDiagnostics> {
+  const zip =
+    archiveSource instanceof JSZip
+      ? archiveSource
+      : archiveSource instanceof Blob
+        ? await JSZip.loadAsync(await archiveSource.arrayBuffer())
+        : await JSZip.loadAsync(archiveSource);
+
+  const errors: string[] = [];
+  let modId = expectedProject?.manifest.modId ?? '';
+  let modName = expectedProject?.manifest.name ?? '';
+
+  const manifestFile = zip.file('mod.json') ?? zip.file('mod.manifest.json');
+  let declaredWorldSpawnCount: number | undefined;
+  if (manifestFile) {
+    try {
+      const manifestParsed = JSON.parse(await manifestFile.async('string')) as {
+        modId?: string;
+        name?: string;
+        stats?: { worldSpawnRuleCount?: number };
+      };
+      if (typeof manifestParsed.modId === 'string' && manifestParsed.modId.trim()) {
+        modId = manifestParsed.modId.trim();
+      }
+      if (typeof manifestParsed.name === 'string' && manifestParsed.name.trim()) {
+        modName = manifestParsed.name.trim();
+      }
+      if (typeof manifestParsed.stats?.worldSpawnRuleCount === 'number') {
+        declaredWorldSpawnCount = manifestParsed.stats.worldSpawnRuleCount;
+      }
+    } catch (err) {
+      errors.push(
+        `Invalid mod manifest JSON in archive: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  } else {
+    errors.push('Archive is missing mod.json / mod.manifest.json.');
+  }
+
+  const entityFiles: Array<{ path: string; contentType: string; aliasOnly?: boolean }> = [
+    { path: 'data/items.json', contentType: 'item' },
+    { path: 'data/weapons.json', contentType: 'weapon' },
+    { path: 'data/armor.json', contentType: 'armor' },
+    { path: 'data/npcs.json', contentType: 'npc' },
+    { path: 'data/monsters.json', contentType: 'monster' },
+    { path: 'data/buildings.json', contentType: 'building' },
+    { path: 'data/world_objects.json', contentType: 'world_object' },
+    { path: 'data/characters.json', contentType: 'npc', aliasOnly: true },
+    { path: 'data/creatures.json', contentType: 'monster', aliasOnly: true },
+  ];
+
+  const packagedEntityIds = new Set<string>();
+  const inlineRuleByCompositeKey = new Map<
+    string,
+    {
+      spawnId: string;
+      contentId: string;
+      contentType: string;
+      contentName?: string;
+      mode: string;
+      position: { x: number; y: number; z: number };
+      rotation: { x: number; y: number; z: number };
+      scale: { x: number; y: number; z: number };
+      quantity: number;
+      conditions: Partial<SpawnLocationConditions>;
+      sourceFile: string;
+    }
+  >();
+
+  let inlineEntityRuleCount = 0;
+
+  for (const ef of entityFiles) {
+    const file = zip.file(ef.path);
+    if (!file) continue;
+    let parsed: { entries?: unknown[] };
+    try {
+      parsed = JSON.parse(await file.async('string')) as { entries?: unknown[] };
+    } catch (err) {
+      errors.push(
+        `Malformed JSON in ${ef.path}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      continue;
+    }
+    if (!Array.isArray(parsed.entries)) continue;
+    for (const rawEntry of parsed.entries) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const entry = rawEntry as {
+        id?: unknown;
+        name?: unknown;
+        spawnConfig?: unknown;
+      };
+      const entryId = typeof entry.id === 'string' ? entry.id.trim() : '';
+      const entryName = typeof entry.name === 'string' ? entry.name.trim() : undefined;
+      if (entryId) {
+        packagedEntityIds.add(entryId);
+      }
+
+      if (entry.spawnConfig !== undefined) {
+        const norm = normalizeContentSpawnConfig(
+          entry.spawnConfig as ContentSpawnConfig
+        );
+        if (norm && norm.enabled) {
+          for (const loc of norm.locations ?? []) {
+            if (loc.enabled === false) continue;
+            const cleanSpawnId = (loc.spawnId || '').trim();
+            const key = `${entryId}::${cleanSpawnId}`;
+            if (ef.aliasOnly && inlineRuleByCompositeKey.has(key)) continue;
+            inlineEntityRuleCount++;
+            inlineRuleByCompositeKey.set(key, {
+              spawnId: cleanSpawnId,
+              contentId: entryId,
+              contentType: ef.contentType,
+              contentName: entryName,
+              mode: norm.mode,
+              position: { ...loc.position },
+              rotation: { ...loc.rotation },
+              scale: { ...loc.scale },
+              quantity: loc.quantity,
+              conditions: { ...(loc.conditions ?? {}) },
+              sourceFile: ef.path,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const spawnsFile = zip.file('data/spawns.json');
+  const rules: WoamodSpawnDiagnosticRule[] = [];
+  let spawnsJsonRuleCount = 0;
+  let standaloneSpawnCount = 0;
+  const seenCompiledSpawnIds = new Set<string>();
+  const compiledByCompositeKey = new Map<string, WoamodSpawnDiagnosticRule>();
+  const standaloneById = new Map<string, WoamodSpawnDiagnosticRule>();
+
+  if (!spawnsFile) {
+    if (inlineEntityRuleCount > 0 || expectedProject) {
+      errors.push('Archive is missing data/spawns.json.');
+    }
+  } else {
+    try {
+      const spawnsParsed = JSON.parse(await spawnsFile.async('string')) as {
+        entries?: unknown[];
+        worldSpawns?: unknown[];
+      };
+      const entriesArr = Array.isArray(spawnsParsed.entries) ? spawnsParsed.entries : null;
+      if (!entriesArr) {
+        errors.push('data/spawns.json must contain an "entries" array.');
+      } else {
+        // Combine entries + any worldSpawns not already listed in entries
+        const seenEntryRefs = new Set<string>();
+        const combinedRecords: unknown[] = [];
+        for (const rec of entriesArr) {
+          if (rec && typeof rec === 'object') {
+            const obj = rec as { id?: unknown; spawnId?: unknown; contentId?: unknown };
+            const refKey = `${String(obj.id ?? '')}::${String(obj.spawnId ?? '')}::${String(obj.contentId ?? '')}`;
+            seenEntryRefs.add(refKey);
+          }
+          combinedRecords.push(rec);
+        }
+        if (Array.isArray(spawnsParsed.worldSpawns)) {
+          for (const rec of spawnsParsed.worldSpawns) {
+            if (rec && typeof rec === 'object') {
+              const obj = rec as { id?: unknown; spawnId?: unknown; contentId?: unknown };
+              const refKey = `${String(obj.id ?? '')}::${String(obj.spawnId ?? '')}::${String(obj.contentId ?? '')}`;
+              if (!seenEntryRefs.has(refKey)) {
+                combinedRecords.push(rec);
+              }
+            }
+          }
+        }
+
+        for (let idx = 0; idx < combinedRecords.length; idx++) {
+          const rec = combinedRecords[idx];
+          if (!rec || typeof rec !== 'object') {
+            errors.push(`data/spawns.json entry #${idx + 1} is not a valid object.`);
+            continue;
+          }
+          const r = rec as Record<string, unknown>;
+          const isCompiledRule =
+            r.ruleSource === 'content_spawn_config' ||
+            (typeof r.contentId === 'string' &&
+              r.contentId.trim().length > 0 &&
+              r.position !== undefined);
+
+          if (isCompiledRule) {
+            const spawnId =
+              typeof r.spawnId === 'string' && r.spawnId.trim()
+                ? r.spawnId.trim()
+                : '';
+            const contentId =
+              typeof r.contentId === 'string' ? r.contentId.trim() : '';
+            const contentType =
+              typeof r.contentType === 'string' && r.contentType.trim()
+                ? r.contentType.trim()
+                : 'unknown';
+            const contentName =
+              typeof r.contentName === 'string' ? r.contentName : undefined;
+            const enabled = r.enabled !== false;
+            const mode = typeof r.mode === 'string' ? r.mode : 'exact_coordinates';
+
+            if (!spawnId) {
+              errors.push(
+                `data/spawns.json rule #${idx + 1} for "${contentId || 'unknown'}" is missing spawnId.`
+              );
+            } else if (seenCompiledSpawnIds.has(spawnId.toLowerCase())) {
+              errors.push(
+                `Duplicate spawnId "${spawnId}" found in data/spawns.json.`
+              );
+            } else {
+              seenCompiledSpawnIds.add(spawnId.toLowerCase());
+            }
+
+            if (!contentId) {
+              errors.push(`data/spawns.json rule "${spawnId || idx + 1}" is missing contentId.`);
+            } else if (
+              !contentId.startsWith('woa:') &&
+              packagedEntityIds.size > 0 &&
+              !packagedEntityIds.has(contentId)
+            ) {
+              errors.push(
+                `Spawn rule "${spawnId || contentId}" references missing packaged contentId "${contentId}".`
+              );
+            }
+
+            const posObj = r.position as Record<string, unknown> | undefined;
+            const rotObj = r.rotation as Record<string, unknown> | undefined;
+            const scaleObj = r.scale as Record<string, unknown> | undefined;
+            const position = {
+              x: Number(posObj?.x),
+              y: Number(posObj?.y),
+              z: Number(posObj?.z),
+            };
+            const rotation = {
+              x: Number(rotObj?.x ?? 0),
+              y: Number(rotObj?.y ?? 0),
+              z: Number(rotObj?.z ?? 0),
+            };
+            const scale = {
+              x: Number(scaleObj?.x ?? 1),
+              y: Number(scaleObj?.y ?? 1),
+              z: Number(scaleObj?.z ?? 1),
+            };
+            const quantity = Number(r.quantity);
+
+            if (
+              !Number.isFinite(position.x) ||
+              !Number.isFinite(position.y) ||
+              !Number.isFinite(position.z)
+            ) {
+              errors.push(
+                `Spawn rule "${spawnId || contentId}" has invalid non-finite coordinates.`
+              );
+            }
+            if (
+              !Number.isFinite(rotation.x) ||
+              !Number.isFinite(rotation.y) ||
+              !Number.isFinite(rotation.z)
+            ) {
+              errors.push(
+                `Spawn rule "${spawnId || contentId}" has invalid non-finite rotation.`
+              );
+            }
+            if (
+              !Number.isFinite(scale.x) ||
+              scale.x <= 0 ||
+              !Number.isFinite(scale.y) ||
+              scale.y <= 0 ||
+              !Number.isFinite(scale.z) ||
+              scale.z <= 0
+            ) {
+              errors.push(
+                `Spawn rule "${spawnId || contentId}" has invalid scale (all axes must be > 0).`
+              );
+            }
+            if (!Number.isFinite(quantity) || quantity < 1) {
+              errors.push(
+                `Spawn rule "${spawnId || contentId}" has invalid quantity "${String(r.quantity)}" (must be >= 1).`
+              );
+            }
+
+            const conditions =
+              r.conditions && typeof r.conditions === 'object'
+                ? (r.conditions as Partial<SpawnLocationConditions>)
+                : {};
+            const compositeKey = `${contentId}::${spawnId}`;
+            const inlineMatch = inlineRuleByCompositeKey.get(compositeKey);
+            const sourceFiles = inlineMatch
+              ? ['data/spawns.json', inlineMatch.sourceFile]
+              : ['data/spawns.json'];
+
+            const rule: WoamodSpawnDiagnosticRule = {
+              spawnId: spawnId || String(r.id ?? ''),
+              ruleSource: 'content_spawn_config',
+              contentId,
+              contentType,
+              contentName,
+              enabled,
+              mode,
+              position,
+              rotation,
+              scale,
+              quantity: Number.isFinite(quantity) ? Math.round(quantity) : 0,
+              conditionsSummary: formatSpawnConditionsSummary(conditions),
+              conditions,
+              sourceFiles,
+            };
+            rules.push(rule);
+            compiledByCompositeKey.set(compositeKey, rule);
+            if (enabled) spawnsJsonRuleCount++;
+          } else {
+            // Standalone SpawnDefinition
+            const spawnDefId = typeof r.id === 'string' ? r.id.trim() : '';
+            const entityId = typeof r.entityId === 'string' ? r.entityId.trim() : '';
+            const points = Array.isArray(r.spawnPoints) ? r.spawnPoints : [];
+            const firstPt =
+              points[0] && typeof points[0] === 'object'
+                ? (points[0] as Record<string, unknown>)
+                : undefined;
+            const pos = {
+              x: Number(firstPt?.x ?? 0),
+              y: Number(firstPt?.y ?? 0),
+              z: Number(firstPt?.z ?? 0),
+            };
+            const rot = {
+              x: 0,
+              y: Number(firstPt?.yawDeg ?? 0),
+              z: 0,
+            };
+            const conditions: Partial<SpawnLocationConditions> = {
+              biomes: Array.isArray(r.biomes)
+                ? (r.biomes.filter((b): b is string => typeof b === 'string'))
+                : [],
+              timeOfDay:
+                r.timeOfDay === 'day' || r.timeOfDay === 'night' || r.timeOfDay === 'dawn' || r.timeOfDay === 'dusk'
+                  ? r.timeOfDay
+                  : 'any',
+              weather:
+                r.weather === 'clear' || r.weather === 'rain' || r.weather === 'storm'
+                  ? r.weather
+                  : 'any',
+            };
+            const qty =
+              typeof r.groupMax === 'number' && Number.isFinite(r.groupMax) && r.groupMax >= 1
+                ? Math.round(r.groupMax)
+                : typeof r.maxPopulation === 'number' && Number.isFinite(r.maxPopulation) && r.maxPopulation >= 1
+                  ? Math.round(r.maxPopulation)
+                  : 1;
+
+            if (!spawnDefId) {
+              errors.push(`Standalone spawn entry #${idx + 1} in data/spawns.json is missing id.`);
+            }
+            if (
+              entityId &&
+              !entityId.startsWith('woa:') &&
+              packagedEntityIds.size > 0 &&
+              !packagedEntityIds.has(entityId)
+            ) {
+              errors.push(
+                `Standalone spawn "${spawnDefId || entityId}" references missing packaged entityId "${entityId}".`
+              );
+            }
+            const rule: WoamodSpawnDiagnosticRule = {
+              spawnId: spawnDefId,
+              ruleSource: 'spawn_definition',
+              contentId: entityId,
+              contentType: 'spawn',
+              contentName: typeof r.name === 'string' ? r.name : undefined,
+              enabled: true,
+              mode: 'spawn_region',
+              position: pos,
+              rotation: rot,
+              scale: { x: 1, y: 1, z: 1 },
+              quantity: qty,
+              conditionsSummary: formatSpawnConditionsSummary(conditions),
+              conditions,
+              sourceFiles: ['data/spawns.json'],
+            };
+            rules.push(rule);
+            standaloneSpawnCount++;
+            spawnsJsonRuleCount++;
+            if (spawnDefId) standaloneById.set(spawnDefId, rule);
+          }
+        }
+      }
+    } catch (err) {
+      errors.push(
+        `Malformed JSON in data/spawns.json: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  // Verify every active inline entity spawnConfig exists in data/spawns.json
+  for (const [key, inlineRule] of inlineRuleByCompositeKey.entries()) {
+    const compiled = compiledByCompositeKey.get(key);
+    if (!compiled) {
+      errors.push(
+        `Inline world spawn rule "${inlineRule.spawnId || '(missing id)'}" on ${inlineRule.contentType} "${inlineRule.contentId}" (${inlineRule.sourceFile}) was not serialized into data/spawns.json.`
+      );
+    } else if (
+      !approxVec3Equal(inlineRule.position, compiled.position) ||
+      !approxVec3Equal(inlineRule.rotation, compiled.rotation) ||
+      !approxVec3Equal(inlineRule.scale, compiled.scale) ||
+      inlineRule.quantity !== compiled.quantity
+    ) {
+      errors.push(
+        `Spawn rule "${inlineRule.spawnId}" in data/spawns.json does not match inline transform/quantity in ${inlineRule.sourceFile}.`
+      );
+    }
+  }
+
+  // Verify against expectedProject if provided (build-time verification)
+  if (expectedProject) {
+    const expectedContents = resolveProjectContents(expectedProject);
+    const expectedCompiled = collectCompiledWorldSpawnRules(
+      expectedProject.manifest.modId,
+      expectedContents
+    );
+    if (
+      declaredWorldSpawnCount !== undefined &&
+      declaredWorldSpawnCount !== expectedCompiled.length
+    ) {
+      errors.push(
+        `mod.json stats.worldSpawnRuleCount (${declaredWorldSpawnCount}) does not match compiled rules (${expectedCompiled.length}).`
+      );
+    }
+    for (const exp of expectedCompiled) {
+      const key = `${exp.contentId}::${exp.spawnId}`;
+      const packaged = compiledByCompositeKey.get(key);
+      if (!packaged) {
+        errors.push(
+          `Expected world spawn rule "${exp.spawnId}" for "${exp.contentId}" is missing from exported data/spawns.json.`
+        );
+      } else if (
+        !approxVec3Equal(exp.position, packaged.position) ||
+        !approxVec3Equal(exp.rotation, packaged.rotation) ||
+        !approxVec3Equal(exp.scale, packaged.scale) ||
+        exp.quantity !== packaged.quantity
+      ) {
+        errors.push(
+          `Exported data/spawns.json rule "${exp.spawnId}" differs from configured coordinates/rotation/scale/quantity.`
+        );
+      }
+      if (!inlineRuleByCompositeKey.has(key)) {
+        errors.push(
+          `Expected inline spawnConfig "${exp.spawnId}" on "${exp.contentId}" is missing from packaged entity JSON.`
+        );
+      }
+    }
+    for (const expStandalone of expectedContents.spawns) {
+      if (!standaloneById.has(expStandalone.id)) {
+        errors.push(
+          `Expected standalone spawn "${expStandalone.id}" is missing from exported data/spawns.json.`
+        );
+      }
+    }
+  }
+
+  const totalRules = spawnsJsonRuleCount;
+  const { summaryAr, summaryEn } = formatSpawnRuleCountSummary(totalRules);
+
+  return {
+    modId,
+    modName,
+    totalRules,
+    spawnsJsonRuleCount,
+    inlineEntityRuleCount,
+    standaloneSpawnCount,
+    rules,
+    errors,
+    valid: errors.length === 0,
+    summaryAr,
+    summaryEn,
+  };
+}
+
+export async function verifyExportedWoamodArchive(
+  archiveSource: Blob | ArrayBuffer | Uint8Array | JSZip,
+  expectedProject?: ModProject
+): Promise<WoamodSpawnArchiveDiagnostics> {
+  const diag = await diagnoseWoamodSpawnArchive(archiveSource, expectedProject);
+  if (!diag.valid) {
+    throw new Error(
+      `Exported .woamod spawn verification failed: ${diag.errors.join(' | ')}`
+    );
+  }
+  return diag;
+}
+
 
 export async function buildModProjectAsync(
   project: ModProject,

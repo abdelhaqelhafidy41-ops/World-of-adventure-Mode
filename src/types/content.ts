@@ -1134,6 +1134,43 @@ export interface ModContentDatabase {
   events?: ModEventDefinition[];
 }
 
+export interface CompiledWorldSpawnRule {
+  id: string;
+  spawnId: string;
+  ruleSource: 'content_spawn_config' | 'spawn_definition';
+  spawnType: 'world_spawn' | 'biome_spawn';
+  contentType: WorldSpawnContentKind | 'entity';
+  contentId: string;
+  entityId: string;
+  contentName: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  mode: SpawnPositionMode;
+  referenceObjectId: string;
+  label: string;
+  position: SpawnVec3;
+  rotation: SpawnVec3;
+  scale: SpawnVec3;
+  quantity: number;
+  area?: SpawnLocationArea;
+  behavior?: ContentSpawnBehavior;
+  conditions: SpawnLocationConditions;
+  spawnPoints: SpawnPointEntry[];
+  biomes: string[];
+  timeOfDay: SpawnTimeOfDay;
+  weather: WeatherCondition;
+  minPlayerLevel: number;
+  maxPlayerLevel: number;
+  maxPopulation: number;
+  groupMin: number;
+  groupMax: number;
+  respawn: {
+    enabled: boolean;
+    delaySeconds: number;
+  };
+}
+
 export interface ContentValidationIssue {
   field: string;
   level: 'error' | 'warn';

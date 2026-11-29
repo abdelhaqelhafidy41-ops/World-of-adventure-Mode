@@ -337,7 +337,6 @@ export function createModProject(input: CreateModInput): ModProject {
       role: 'package_metadata',
       modId: manifest.modId,
       categories: manifest.categories,
-      content: [],
       assets: [
         {
           id: primaryAsset.id,
@@ -351,11 +350,14 @@ export function createModProject(input: CreateModInput): ModProject {
       entries: [
         {
           id: starterEntryId,
-          type: primaryContentType,
+          type: 'asset',
           contentType: primaryContentType,
           assetType: 'model3d',
+          name: starterSpec.name,
+          nameEn: starterSpec.name,
           displayName: starterSpec.name,
           category: primaryModCategory,
+          path: primaryAsset.path,
           model: primaryAsset.path,
           modelAsset: primaryAsset.path,
           enabled: true,

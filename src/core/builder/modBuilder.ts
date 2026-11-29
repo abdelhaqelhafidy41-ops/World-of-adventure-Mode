@@ -117,7 +117,15 @@ import {
   WoamodPackageDiagnostics,
   WoamodSpawnArchiveDiagnostics,
   WoamodSpawnDiagnosticRule,
+  WorldSpawnContentKind,
 } from '@/src/types/mod';
+import {
+  CANONICAL_SPAWN_TARGET_SET,
+  normalizeSpawnTargetContentType,
+  parseAndValidateWoamodArchive,
+  resolveCanonicalSpawnTargetContentType,
+  validateCanonicalRegistryDocument,
+} from '@/src/core/schema/woamodCanonicalSchema';
 
 export class ExportBlockedError extends Error {
   report: BuildReport;
@@ -927,15 +935,18 @@ function buildAssetOwnershipMap(
 }
 
 function buildCharactersJson(modId: string, contents: ModContentDatabase): string {
-  const entries = contents.npcs.map((npc) => ({
-    ...serializeContentEntryForExport(npc, 'characters'),
-    characterRole: npc.behaviorType,
-  }));
+  const entries = [...contents.npcs]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((npc) => ({
+      ...serializeContentEntryForExport(npc, 'characters'),
+      characterRole: npc.behaviorType,
+    }));
   return JSON.stringify(
     {
       $schema: 'woa.content.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       recordType: 'content_collection',
+      $aliasOf: 'data/npcs.json',
       modId,
       contentType: 'characters',
       entries,
@@ -946,15 +957,18 @@ function buildCharactersJson(modId: string, contents: ModContentDatabase): strin
 }
 
 function buildCreaturesJson(modId: string, contents: ModContentDatabase): string {
-  const entries = contents.monsters.map((monster) => ({
-    ...serializeContentEntryForExport(monster, 'creatures'),
-    creatureClass: monster.attackBehavior,
-  }));
+  const entries = [...contents.monsters]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((monster) => ({
+      ...serializeContentEntryForExport(monster, 'creatures'),
+      creatureClass: monster.attackBehavior,
+    }));
   return JSON.stringify(
     {
       $schema: 'woa.content.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       recordType: 'content_collection',
+      $aliasOf: 'data/monsters.json',
       modId,
       contentType: 'creatures',
       entries,
@@ -1746,10 +1760,9 @@ async function runBuildPipeline(
       CONTENT_FILE_PATHS.npc,
       serializeContentFile('npc', project.manifest.modId, contents.npcs)
     );
-    writeActiveDataFile(
-      'characters',
+    zipEntries.set(
       'data/characters.json',
-      buildCharactersJson(project.manifest.modId, contents)
+      rewriteAudioRefsToSounds(buildCharactersJson(project.manifest.modId, contents))
     );
   }
   if (contents.monsters.length > 0) {
@@ -1758,10 +1771,9 @@ async function runBuildPipeline(
       CONTENT_FILE_PATHS.monster,
       serializeContentFile('monster', project.manifest.modId, contents.monsters)
     );
-    writeActiveDataFile(
-      'creatures',
+    zipEntries.set(
       'data/creatures.json',
-      buildCreaturesJson(project.manifest.modId, contents)
+      rewriteAudioRefsToSounds(buildCreaturesJson(project.manifest.modId, contents))
     );
   }
   if (contents.buildings.length > 0) {
@@ -1896,15 +1908,17 @@ async function runBuildPipeline(
   let modJsonAssetSummary: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }> = [];
   try {
     const regObj = JSON.parse(builtRegistryJson) as {
-      content?: Array<{ id: string; contentType: CanonicalContentType; dataFile: string }>;
+      entries?: Array<{ id: string; type?: string; contentType: CanonicalContentType; dataFile?: string }>;
       assets?: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }>;
     };
-    if (Array.isArray(regObj.content)) {
-      modJsonContentSummary = regObj.content.map((c) => ({
-        id: c.id,
-        contentType: c.contentType,
-        dataFile: c.dataFile,
-      }));
+    if (Array.isArray(regObj.entries)) {
+      modJsonContentSummary = regObj.entries
+        .filter((c) => typeof c.dataFile === 'string' && c.dataFile.trim().length > 0)
+        .map((c) => ({
+          id: c.id,
+          contentType: c.contentType,
+          dataFile: c.dataFile!,
+        }));
     }
     if (Array.isArray(regObj.assets)) {
       modJsonAssetSummary = regObj.assets.map((a) => ({
@@ -1973,11 +1987,11 @@ async function runBuildPipeline(
       {
         content: modJsonContentSummary,
         assets: modJsonAssetSummary,
-        events: (contents.events ?? []).map((e) => e.id),
+        events: (contents.events ?? []).map((e) => e.id).sort(),
         spawns: [
           ...contents.spawns.map((s) => s.id),
           ...compiledWorldSpawns.map((s) => s.spawnId),
-        ],
+        ].sort(),
       }
     )
   );
@@ -2422,6 +2436,7 @@ export async function diagnoseWoamodSpawnArchive(
   ];
 
   const packagedEntityIds = new Set<string>();
+  const entityKindById = new Map<string, WorldSpawnContentKind>();
   const inlineRuleByCompositeKey = new Map<
     string,
     {
@@ -2465,6 +2480,10 @@ export async function diagnoseWoamodSpawnArchive(
       const entryName = typeof entry.name === 'string' ? entry.name.trim() : undefined;
       if (entryId) {
         packagedEntityIds.add(entryId);
+        const mappedKind = normalizeSpawnTargetContentType(ef.contentType);
+        if (mappedKind && !entityKindById.has(entryId)) {
+          entityKindById.set(entryId, mappedKind);
+        }
       }
 
       if (entry.spawnConfig !== undefined) {
@@ -2572,14 +2591,22 @@ export async function diagnoseWoamodSpawnArchive(
                 : '';
             const contentId =
               typeof r.contentId === 'string' ? r.contentId.trim() : '';
-            const contentType =
+            const rawContentType =
               typeof r.contentType === 'string' && r.contentType.trim()
                 ? r.contentType.trim()
                 : 'unknown';
+            const normalizedContentType = normalizeSpawnTargetContentType(rawContentType);
+            const contentType = normalizedContentType ?? rawContentType;
             const contentName =
               typeof r.contentName === 'string' ? r.contentName : undefined;
             const enabled = r.enabled !== false;
             const mode = typeof r.mode === 'string' ? r.mode : 'exact_coordinates';
+
+            if (!CANONICAL_SPAWN_TARGET_SET.has(contentType)) {
+              errors.push(
+                `Spawn rule '${spawnId || contentId || idx + 1}' has unsupported contentType '${rawContentType}'.`
+              );
+            }
 
             if (!spawnId) {
               errors.push(
@@ -2732,6 +2759,26 @@ export async function diagnoseWoamodSpawnArchive(
             if (!spawnDefId) {
               errors.push(`Standalone spawn entry #${idx + 1} in data/spawns.json is missing id.`);
             }
+            const explicitStandaloneCt =
+              typeof r.contentType === 'string' ? r.contentType.trim() : '';
+            const normalizedStandaloneCt = explicitStandaloneCt
+              ? normalizeSpawnTargetContentType(explicitStandaloneCt)
+              : null;
+            if (!explicitStandaloneCt || !normalizedStandaloneCt) {
+              errors.push(
+                `Spawn rule '${spawnDefId || entityId || idx + 1}' has unsupported contentType '${explicitStandaloneCt || '(missing)'}'.`
+              );
+            }
+            const resolvedStandaloneType =
+              normalizedStandaloneCt ??
+              resolveCanonicalSpawnTargetContentType(
+                {
+                  entityId,
+                  targetContentType: r.targetContentType,
+                  entityType: r.entityType,
+                },
+                { entityKindById }
+              );
             if (
               entityId &&
               !entityId.startsWith('woa:') &&
@@ -2746,7 +2793,7 @@ export async function diagnoseWoamodSpawnArchive(
               spawnId: spawnDefId,
               ruleSource: 'spawn_definition',
               contentId: entityId,
-              contentType: 'spawns',
+              contentType: resolvedStandaloneType,
               contentName: typeof r.name === 'string' ? r.name : undefined,
               enabled: true,
               mode: 'spawn_region',
@@ -3195,13 +3242,11 @@ async function diagnoseWoamodPackageInternal(
 
         const lowerClean = cleanPath.toLowerCase();
         if (lowerClean === 'data/registry.json') {
-          const regEntries = [
-            ...(Array.isArray(parsed.content) ? parsed.content : []),
-            ...(Array.isArray(parsed.entries) ? parsed.entries : []),
-          ];
-          for (const rawItem of regEntries) {
-            if (!rawItem || typeof rawItem !== 'object') continue;
-            const rec = rawItem as Record<string, unknown>;
+          const regDocValidation = validateCanonicalRegistryDocument(parsed, cleanPath);
+          for (const err of regDocValidation.errors) {
+            pkgErrors.push(err.message);
+          }
+          for (const rec of regDocValidation.entries) {
             if (
               isDisallowedGenericDataCategory(rec.category) ||
               isDisallowedGenericDataCategory(rec.contentType) ||
@@ -3449,6 +3494,29 @@ async function diagnoseWoamodPackageInternal(
     checkCountAndIds('procedural_rule', expContents.proceduralRules ?? [], proceduralRulesArr);
     checkCountAndIds('logic_graph', expContents.visualLogicGraphs ?? [], logicGraphsArr);
     checkCountAndIds('event', expContents.events ?? [], eventsArr);
+  }
+
+  // Verify the archive through the shared canonical runtime parser
+  const runtimeValidation = await parseAndValidateWoamodArchive(zip, {
+    allowSameModCrossRefWarnings: true,
+  });
+  if (runtimeValidation.warnings.length > 0) {
+    const existingWarns = new Set(pkgWarnings);
+    for (const w of runtimeValidation.warnings) {
+      if (!existingWarns.has(w)) {
+        pkgWarnings.push(w);
+        existingWarns.add(w);
+      }
+    }
+  }
+  if (!runtimeValidation.valid) {
+    const existingErrs = new Set(pkgErrors);
+    for (const rtErr of runtimeValidation.errors) {
+      if (!existingErrs.has(rtErr.message)) {
+        pkgErrors.push(rtErr.message);
+        existingErrs.add(rtErr.message);
+      }
+    }
   }
 
   return {

@@ -11,6 +11,15 @@ import {
   t,
 } from '@/src/i18n';
 import {
+  buildEntitySpawnKindIndex,
+  normalizeCanonicalAudioPath,
+  resolveCanonicalAudioPath,
+  resolveCanonicalEnglishName,
+  resolveCanonicalQuestTitle,
+  resolveCanonicalRecipeResult,
+  resolveCanonicalSpawnTargetContentType,
+} from '@/src/core/schema/woamodCanonicalSchema';
+import {
   AnimationConfigEntry,
   ArmorDefinition,
   ArmorSlot,
@@ -1523,6 +1532,20 @@ export function validateQuest(
 ): ContentValidationIssue[] {
   const issues = validateBaseFields(quest, expectedModId, idIndex);
 
+  if (!quest.giverNpcId.trim()) {
+    issues.push({
+      field: 'giverNpcId',
+      level: 'error',
+      message: 'Quest giver NPC ID is required.',
+    });
+  } else if (!NAMESPACED_ID_REGEX.test(quest.giverNpcId.trim())) {
+    issues.push({
+      field: 'giverNpcId',
+      level: 'error',
+      message: `Quest giver NPC ID "${quest.giverNpcId}" must follow "modId:npc_id" format.`,
+    });
+  }
+
   if (quest.objectives.length === 0) {
     issues.push({
       field: 'objectives',
@@ -2370,6 +2393,40 @@ export function serializeContentEntryForExport<T extends WoAContentBase>(
     }
   }
 
+  if (contentType === 'quests') {
+    const title = resolveCanonicalQuestTitle({
+      ...cloned,
+      localized: localizedBlock,
+    });
+    if (title) cloned.title = title;
+  }
+
+  if (contentType === 'recipes') {
+    const { resultItemId, resultQuantity } = resolveCanonicalRecipeResult(cloned);
+    if (resultItemId) {
+      cloned.resultItemId = resultItemId;
+      cloned.outputItemId = resultItemId;
+    }
+    cloned.resultQuantity = resultQuantity;
+    cloned.outputQuantity = resultQuantity;
+  }
+
+  if (contentType === 'sounds') {
+    const audioPath = resolveCanonicalAudioPath(cloned);
+    if (audioPath) {
+      cloned.audioPath = audioPath;
+      cloned.assetPath = audioPath;
+    }
+  }
+
+  if (contentType === 'buildings' || contentType === 'decorations') {
+    const nameEn = resolveCanonicalEnglishName({
+      ...cloned,
+      localized: localizedBlock,
+    });
+    if (nameEn) cloned.nameEn = nameEn;
+  }
+
   if (Object.keys(localizedBlock).length > 0) {
     cloned.localized = localizedBlock;
   }
@@ -2491,16 +2548,36 @@ export function collectCompiledWorldSpawnRules(
     }
   }
 
-  return rules;
+  return [...rules].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export function serializeSpawnsFile(
   modId: string,
   contents: ModContentDatabase
 ): string {
-  const standaloneEntries = (contents.spawns ?? []).map((e) =>
-    serializeContentEntryForExport(e, 'spawns')
-  );
+  const entityKindById = buildEntitySpawnKindIndex(contents);
+  const standaloneEntries = (contents.spawns ?? [])
+    .map((e) => {
+      const targetContentType = resolveCanonicalSpawnTargetContentType(
+        {
+          entityId: e.entityId,
+          targetContentType:
+            (e as unknown as Record<string, unknown>).targetContentType ??
+            (e.extensions?.targetContentType as unknown),
+        },
+        { contents, entityKindById }
+      );
+      const serialized = serializeContentEntryForExport(e) as Record<string, unknown>;
+      return {
+        ...serialized,
+        spawnId: e.id,
+        contentId: e.entityId,
+        contentType: targetContentType,
+        targetContentType,
+        ruleSource: 'spawn_definition',
+      };
+    })
+    .sort((a, b) => a.spawnId.localeCompare(b.spawnId));
   const worldSpawns = collectCompiledWorldSpawnRules(modId, contents);
   return JSON.stringify(
     {
@@ -2511,7 +2588,11 @@ export function serializeSpawnsFile(
       contentType: 'spawns',
       worldSpawnCount: worldSpawns.length,
       worldSpawns,
-      entries: [...standaloneEntries, ...worldSpawns],
+      entries: [...standaloneEntries, ...worldSpawns].sort((a, b) =>
+        String((a as { id?: unknown }).id ?? '').localeCompare(
+          String((b as { id?: unknown }).id ?? '')
+        )
+      ),
     },
     null,
     2
@@ -2526,6 +2607,7 @@ export function serializeContentFile<K extends ContentKind>(
 ): string {
   const canonicalType: CanonicalContentType =
     canonicalOverride ?? normalizeCanonicalContentType(kind) ?? 'items';
+  const sortedEntries = [...entries].sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify(
     {
       $schema: 'woa.content.v2',
@@ -2533,7 +2615,7 @@ export function serializeContentFile<K extends ContentKind>(
       recordType: 'content_collection',
       modId,
       contentType: canonicalType,
-      entries: entries.map((e) => serializeContentEntryForExport(e, canonicalType)),
+      entries: sortedEntries.map((e) => serializeContentEntryForExport(e, canonicalType)),
     },
     null,
     2
@@ -2547,6 +2629,7 @@ export function serializeExtendedConfigFile<T extends WoAContentBase>(
 ): string {
   const canonicalType: CanonicalContentType =
     normalizeCanonicalContentType(kind === 'audio' ? 'sounds' : kind) ?? 'custom_extension';
+  const sortedEntries = [...entries].sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify(
     {
       $schema: `woa.${canonicalType}.v2`,
@@ -2554,7 +2637,7 @@ export function serializeExtendedConfigFile<T extends WoAContentBase>(
       recordType: 'content_collection',
       modId,
       contentType: canonicalType,
-      entries: entries.map((e) => serializeContentEntryForExport(e, canonicalType)),
+      entries: sortedEntries.map((e) => serializeContentEntryForExport(e, canonicalType)),
     },
     null,
     2
@@ -2568,6 +2651,7 @@ export function serializeSdkConfigFile<T extends WoAContentBase>(
 ): string {
   const canonicalType: CanonicalContentType =
     normalizeCanonicalContentType(kind === 'ai_behavior' ? 'behaviors' : kind) ?? 'custom_extension';
+  const sortedEntries = [...entries].sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify(
     {
       $schema: `woa.${canonicalType}.v2`,
@@ -2575,7 +2659,7 @@ export function serializeSdkConfigFile<T extends WoAContentBase>(
       recordType: 'content_collection',
       modId,
       contentType: canonicalType,
-      entries: entries.map((e) => serializeContentEntryForExport(e, canonicalType)),
+      entries: sortedEntries.map((e) => serializeContentEntryForExport(e, canonicalType)),
     },
     null,
     2
@@ -2616,23 +2700,47 @@ export function buildStandardRegistryJson(
   const visualLogicGraphs = contents.visualLogicGraphs ?? [];
   const events = contents.events ?? [];
 
-  const spawnMeta = (cfg?: ContentSpawnConfig) =>
-    cfg?.enabled
-      ? {
-          worldSpawningEnabled: true,
-          spawnMode: cfg.mode,
-          spawnLocationsCount: cfg.locations.filter((l) => l.enabled).length,
-        }
-      : {};
+  const entityKindById = buildEntitySpawnKindIndex(contents);
+
+  const regLocalized = (entry: WoAContentBase) => {
+    const locName = buildLocalizedExportMap(entry.name, entry.translations?.name);
+    const locDesc = buildLocalizedExportMap(entry.description, entry.translations?.description);
+    const block: Record<string, LocalizedTextMap> = {};
+    if (locName) block.name = locName;
+    if (locDesc) block.description = locDesc;
+    return Object.keys(block).length > 0 ? { localized: block } : {};
+  };
+
+  const spawnMeta = (spawnConfig?: ContentSpawnConfig) => {
+    const norm = normalizeContentSpawnConfig(spawnConfig);
+    if (!norm || !norm.enabled) return {};
+    const activeLocs = (norm.locations ?? []).filter((l) => l.enabled !== false);
+    if (activeLocs.length === 0) return {};
+    return {
+      spawn: {
+        enabled: true,
+        mode: norm.mode === 'absolute' ? 'fixed' : norm.mode,
+        locationsCount: activeLocs.length,
+        primarySpawnId: activeLocs[0]?.spawnId,
+      },
+    };
+  };
 
   const allEntries = [
     ...contents.items.map((e) => ({
       id: e.id,
       type: 'items' as const,
       contentType: 'items' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
-      category: e.category,
+      description: e.description,
+      icon: e.icon,
+      stackSize: e.stackSize,
+      weight: e.weight,
+      value: e.value,
       rarity: e.rarity,
+      category: e.category,
+      ...regLocalized(e),
       ...spawnMeta(e.spawnConfig),
       dataFile: CONTENT_FILE_PATHS.item,
     })),
@@ -2640,9 +2748,21 @@ export function buildStandardRegistryJson(
       id: e.id,
       type: 'weapons' as const,
       contentType: 'weapons' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
+      damage: e.damage,
+      attackSpeed: e.attackSpeed,
+      range: e.range,
+      durability: e.durability,
+      criticalChance: e.criticalChance,
+      projectile: e.projectile,
+      animation: e.animation,
+      sound: e.sound,
       model: e.model,
       modelAsset: e.model,
+      icon: e.icon,
+      ...regLocalized(e),
       ...spawnMeta(e.spawnConfig),
       dataFile: CONTENT_FILE_PATHS.weapon,
     })),
@@ -2650,10 +2770,17 @@ export function buildStandardRegistryJson(
       id: e.id,
       type: 'armor' as const,
       contentType: 'armor' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
       slot: e.slot,
+      defense: e.defense,
+      durability: e.durability,
+      weight: e.weight,
       model: e.model,
       modelAsset: e.model,
+      icon: e.icon,
+      ...regLocalized(e),
       ...spawnMeta(e.spawnConfig),
       dataFile: CONTENT_FILE_PATHS.armor,
     })),
@@ -2661,10 +2788,16 @@ export function buildStandardRegistryJson(
       id: e.id,
       type: 'npcs' as const,
       contentType: 'npcs' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
       behaviorType: e.behaviorType,
+      health: e.health,
+      movementSpeed: e.movementSpeed,
+      faction: e.faction,
       model: e.model,
       modelAsset: e.model,
+      ...regLocalized(e),
       ...spawnMeta(e.spawnConfig),
       dataFile: CONTENT_FILE_PATHS.npc,
     })),
@@ -2672,10 +2805,17 @@ export function buildStandardRegistryJson(
       id: e.id,
       type: 'monsters' as const,
       contentType: 'monsters' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
       attackBehavior: e.attackBehavior,
+      health: e.health,
+      damage: e.damage,
+      speed: e.speed,
+      detectionRange: e.detectionRange,
       model: e.model,
       modelAsset: e.model,
+      ...regLocalized(e),
       ...spawnMeta(e.spawnConfig),
       dataFile: CONTENT_FILE_PATHS.monster,
     })),
@@ -2683,153 +2823,260 @@ export function buildStandardRegistryJson(
       id: e.id,
       type: 'quests' as const,
       contentType: 'quests' as CanonicalContentType,
+      name: e.name,
+      title: e.name,
       displayName: e.name,
+      description: e.description,
       questType: e.questType,
+      giverNpcId: e.giverNpcId,
+      objectives: e.objectives,
+      rewards: e.rewards,
+      ...regLocalized(e),
       dataFile: CONTENT_FILE_PATHS.quest,
     })),
     ...contents.recipes.map((e) => ({
       id: e.id,
       type: 'recipes' as const,
       contentType: 'recipes' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
       station: e.station,
+      resultItemId: e.outputItemId,
+      resultQuantity: e.outputQuantity,
       outputItemId: e.outputItemId,
+      outputQuantity: e.outputQuantity,
+      ingredients: e.ingredients,
+      ...regLocalized(e),
       dataFile: CONTENT_FILE_PATHS.recipe,
     })),
-    ...contents.buildings.map((e) => ({
-      id: e.id,
-      type: 'buildings' as const,
-      contentType: 'buildings' as CanonicalContentType,
-      displayName: e.name,
-      category: e.category,
-      model: e.model,
-      modelAsset: e.model,
-      ...spawnMeta(e.spawnConfig),
-      dataFile: CONTENT_FILE_PATHS.building,
-    })),
-    ...contents.spawns.map((e) => ({
-      id: e.id,
-      type: 'spawns' as const,
-      contentType: 'spawns' as CanonicalContentType,
-      displayName: e.name,
-      entityId: e.entityId,
-      dataFile: CONTENT_FILE_PATHS.spawn,
-    })),
-    ...worldObjects.map((e) => ({
-      id: e.id,
-      type: 'decorations' as const,
-      contentType: 'decorations' as CanonicalContentType,
-      displayName: e.name,
-      objectType: e.objectType,
-      model: e.model,
-      modelAsset: e.model,
-      ...spawnMeta(e.spawnConfig),
-      dataFile: EXTENDED_CONFIG_FILE_PATHS.world_object,
-    })),
+    ...contents.buildings.map((e) => {
+      const nameEn = resolveCanonicalEnglishName({
+        name: e.name,
+        translations: e.translations,
+      });
+      return {
+        id: e.id,
+        type: 'buildings' as const,
+        contentType: 'buildings' as CanonicalContentType,
+        name: e.name,
+        nameEn,
+        displayName: e.name,
+        description: e.description,
+        category: e.category,
+        model: e.model,
+        modelAsset: e.model,
+        footprint: e.footprint,
+        collision: e.collision,
+        ...regLocalized(e),
+        ...spawnMeta(e.spawnConfig),
+        dataFile: CONTENT_FILE_PATHS.building,
+      };
+    }),
+    ...contents.spawns.map((e) => {
+      const targetContentType = resolveCanonicalSpawnTargetContentType(
+        {
+          entityId: e.entityId,
+          targetContentType: e.extensions?.targetContentType,
+        },
+        { contents, entityKindById }
+      );
+      return {
+        id: e.id,
+        type: 'spawns' as const,
+        contentType: 'spawns' as CanonicalContentType,
+        name: e.name,
+        displayName: e.name,
+        entityId: e.entityId,
+        targetContentType,
+        spawnPoints: e.spawnPoints,
+        biomes: e.biomes,
+        ...regLocalized(e),
+        dataFile: CONTENT_FILE_PATHS.spawn,
+      };
+    }),
+    ...worldObjects.map((e) => {
+      const nameEn = resolveCanonicalEnglishName({
+        name: e.name,
+        translations: e.translations,
+      });
+      return {
+        id: e.id,
+        type: 'decorations' as const,
+        contentType: 'decorations' as CanonicalContentType,
+        name: e.name,
+        nameEn,
+        displayName: e.name,
+        description: e.description,
+        objectType: e.objectType,
+        model: e.model,
+        modelAsset: e.model,
+        scale: e.scale,
+        collisionEnabled: e.collisionEnabled,
+        interactionPrompt: e.interactionPrompt,
+        ...regLocalized(e),
+        ...spawnMeta(e.spawnConfig),
+        dataFile: EXTENDED_CONFIG_FILE_PATHS.world_object,
+      };
+    }),
     ...lootTables.map((e) => ({
       id: e.id,
       type: 'loot_tables' as const,
       contentType: 'loot_tables' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      description: e.description,
+      rollsMin: e.rollsMin,
+      rollsMax: e.rollsMax,
+      guaranteeOne: e.guaranteeOne,
+      entries: e.entries,
+      ...regLocalized(e),
       dataFile: EXTENDED_CONFIG_FILE_PATHS.loot_table,
     })),
     ...dialogues.map((e) => ({
       id: e.id,
       type: 'dialogs' as const,
       contentType: 'dialogs' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       npcId: e.npcId,
+      rootNodeId: e.rootNodeId,
+      ...regLocalized(e),
       dataFile: EXTENDED_CONFIG_FILE_PATHS.dialogue,
     })),
     ...animations.map((e) => ({
       id: e.id,
       type: 'animations' as const,
       contentType: 'animations' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       clipName: e.clipName,
+      targetType: e.targetType,
+      ...regLocalized(e),
       dataFile: EXTENDED_CONFIG_FILE_PATHS.animation,
     })),
-    ...audioCues.map((e) => ({
-      id: e.id,
-      type: 'sounds' as const,
-      contentType: 'sounds' as CanonicalContentType,
-      displayName: e.name,
-      bus: e.bus,
-      dataFile: EXTENDED_CONFIG_FILE_PATHS.audio,
-    })),
+    ...audioCues.map((e) => {
+      const audioPath = normalizeCanonicalAudioPath(e.assetPath);
+      return {
+        id: e.id,
+        type: 'sounds' as const,
+        contentType: 'sounds' as CanonicalContentType,
+        name: e.name,
+        displayName: e.name,
+        audioPath,
+        assetPath: audioPath,
+        bus: e.bus,
+        volume: e.volume,
+        spatial: e.spatial,
+        loop: e.loop,
+        ...regLocalized(e),
+        dataFile: EXTENDED_CONFIG_FILE_PATHS.audio,
+      };
+    }),
     ...materials.map((e) => ({
       id: e.id,
       type: 'materials' as const,
       contentType: 'materials' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       shaderProfile: e.shaderProfile,
+      ...regLocalized(e),
       dataFile: EXTENDED_CONFIG_FILE_PATHS.material,
     })),
     ...prefabs.map((e) => ({
       id: e.id,
       type: 'prefabs' as const,
       contentType: 'prefabs' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       category: e.category,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.prefab,
     })),
     ...aiBehaviors.map((e) => ({
       id: e.id,
       type: 'behaviors' as const,
       contentType: 'behaviors' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       targetType: e.targetType,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.ai_behavior,
     })),
     ...worldMaps.map((e) => ({
       id: e.id,
       type: 'world_maps' as const,
       contentType: 'world_maps' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       biome: e.defaultBiome,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.world_map,
     })),
     ...proceduralRules.map((e) => ({
       id: e.id,
       type: 'procedural_rules' as const,
       contentType: 'procedural_rules' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       biomes: e.biomes,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.procedural_rule,
     })),
     ...visualLogicGraphs.map((e) => ({
       id: e.id,
       type: 'logic_graphs' as const,
       contentType: 'logic_graphs' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.logic_graph,
     })),
     ...events.map((e) => ({
       id: e.id,
       type: 'events' as const,
       contentType: 'events' as CanonicalContentType,
+      name: e.name,
       displayName: e.name,
       triggerType: e.trigger.type,
       enabled: e.enabled,
+      ...regLocalized(e),
       dataFile: SDK_CONFIG_FILE_PATHS.event,
     })),
   ];
 
+  // Deduplicate by canonical id and sort deterministically
+  const deduplicatedEntriesMap = new Map<string, (typeof allEntries)[number]>();
+  for (const item of allEntries) {
+    if (!deduplicatedEntriesMap.has(item.id)) {
+      deduplicatedEntriesMap.set(item.id, item);
+    }
+  }
+  const uniqueContentEntries = Array.from(deduplicatedEntriesMap.values()).sort((a, b) =>
+    a.id.localeCompare(b.id)
+  );
+
   const ownersByAssetPath = new Map<string, { contentType: CanonicalContentType; ownerIds: string[] }>();
   const recordOwner = (path: string | undefined, contentType: CanonicalContentType, ownerId: string) => {
     const clean = path?.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!clean) return;
-    const existing = ownersByAssetPath.get(clean);
-    if (!existing) {
-      ownersByAssetPath.set(clean, { contentType, ownerIds: [ownerId] });
-    } else if (!existing.ownerIds.includes(ownerId)) {
-      existing.ownerIds.push(ownerId);
+    if (!clean || clean.startsWith('woa:')) return;
+    const candidates = clean.startsWith('assets/audio/')
+      ? [clean, `assets/sounds/${clean.slice('assets/audio/'.length)}`]
+      : [clean];
+    for (const candidate of candidates) {
+      const existing = ownersByAssetPath.get(candidate);
+      if (!existing) {
+        ownersByAssetPath.set(candidate, { contentType, ownerIds: [ownerId] });
+      } else if (!existing.ownerIds.includes(ownerId)) {
+        existing.ownerIds.push(ownerId);
+      }
     }
   };
   for (const e of contents.items) recordOwner(e.icon, 'items', e.id);
   for (const e of contents.weapons) {
     recordOwner(e.model, 'weapons', e.id);
     recordOwner(e.icon, 'weapons', e.id);
+    recordOwner(e.sound, 'weapons', e.id);
   }
   for (const e of contents.armor) {
     recordOwner(e.model, 'armor', e.id);
@@ -2837,7 +3084,12 @@ export function buildStandardRegistryJson(
   }
   for (const e of contents.npcs) recordOwner(e.model, 'npcs', e.id);
   for (const e of contents.monsters) recordOwner(e.model, 'monsters', e.id);
-  for (const e of contents.buildings) recordOwner(e.model, 'buildings', e.id);
+  for (const e of contents.buildings) {
+    recordOwner(e.model, 'buildings', e.id);
+    e.pieces.forEach((p) => recordOwner(p.model, 'buildings', e.id));
+    e.doors.forEach((d) => recordOwner(d.model, 'buildings', e.id));
+    e.windows.forEach((w) => recordOwner(w.model, 'buildings', e.id));
+  }
   for (const e of worldObjects) recordOwner(e.model, 'decorations', e.id);
   for (const e of audioCues) recordOwner(e.assetPath, 'sounds', e.id);
   for (const e of materials) {
@@ -2845,40 +3097,52 @@ export function buildStandardRegistryJson(
     recordOwner(e.normalTexture, 'materials', e.id);
     recordOwner(e.aoTexture, 'materials', e.id);
   }
+  for (const e of prefabs) {
+    e.textures.forEach((tp) => recordOwner(tp, 'prefabs', e.id));
+    e.nodes.forEach((n) => {
+      recordOwner(n.modelPath, 'prefabs', e.id);
+      recordOwner(n.texturePath, 'prefabs', e.id);
+    });
+    e.references.assetPaths.forEach((ap) => recordOwner(ap, 'prefabs', e.id));
+  }
 
-  const assetRegistryRecords = assets.map((a) => {
-    const cleanPath = a.path.replace(/\\/g, '/').replace(/^\/+/, '');
-    const ownerInfo = ownersByAssetPath.get(cleanPath);
-    const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
-      a.type === '3d-model' ? 'model3d' : a.type === 'audio' ? 'audio' : 'texture';
-    const fallbackType: CanonicalContentType =
-      a.type === '3d-model' ? 'models_3d' : a.type === 'audio' ? 'sounds' : 'textures';
-    const resolvedModCategory = normalizeCanonicalContentType(a.modCategory) ?? undefined;
-    const resolvedContentType =
-      ownerInfo?.contentType ??
-      normalizeCanonicalContentType(a.contentType) ??
-      resolvedModCategory ??
-      fallbackType;
-    return {
-      id: a.id,
-      assetType: resolvedAssetType,
-      contentType: resolvedContentType,
-      path: cleanPath,
-      ...(resolvedModCategory ? { modCategory: resolvedModCategory } : {}),
-      ...(ownerInfo && ownerInfo.ownerIds.length > 0
-        ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
-        : {}),
-    };
-  });
-
-  const referencedModels = new Set(
-    allEntries
-      .map((entry) => ('modelAsset' in entry && typeof entry.modelAsset === 'string' ? entry.modelAsset : ''))
-      .filter(Boolean)
-  );
-  const standaloneAssetEntries = assets
-    .filter((a) => !referencedModels.has(a.path))
+  const assetRegistryRecords = [...assets]
+    .sort((a, b) => a.id.localeCompare(b.id))
     .map((a) => {
+      const cleanPath = normalizeCanonicalAudioPath(a.path);
+      const ownerInfo = ownersByAssetPath.get(cleanPath) ?? ownersByAssetPath.get(a.path.replace(/\\/g, '/').replace(/^\/+/, ''));
+      const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
+        a.type === '3d-model' ? 'model3d' : a.type === 'audio' ? 'audio' : 'texture';
+      const fallbackType: CanonicalContentType =
+        a.type === '3d-model' ? 'models_3d' : a.type === 'audio' ? 'sounds' : 'textures';
+      const resolvedModCategory = normalizeCanonicalContentType(a.modCategory) ?? undefined;
+      const resolvedContentType =
+        ownerInfo?.contentType ??
+        normalizeCanonicalContentType(a.contentType) ??
+        resolvedModCategory ??
+        fallbackType;
+      return {
+        id: a.id,
+        assetType: resolvedAssetType,
+        contentType: resolvedContentType,
+        path: cleanPath,
+        ...(resolvedModCategory ? { modCategory: resolvedModCategory } : {}),
+        ...(ownerInfo && ownerInfo.ownerIds.length > 0
+          ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
+          : {}),
+      };
+    });
+
+  const standaloneAssetEntries = assets
+    .filter((a) => {
+      const rawPath = a.path.replace(/\\/g, '/').replace(/^\/+/, '');
+      const mappedPath = normalizeCanonicalAudioPath(rawPath);
+      return !ownersByAssetPath.has(rawPath) && !ownersByAssetPath.has(mappedPath);
+    })
+    .filter((a) => !deduplicatedEntriesMap.has(`${manifest.modId}:${a.id}`))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((a) => {
+      const cleanPath = normalizeCanonicalAudioPath(a.path);
       const fallbackSemantic: CanonicalContentType =
         a.type === '3d-model' ? 'models_3d' : a.type === 'audio' ? 'sounds' : 'textures';
       const resolvedModCategory = normalizeCanonicalContentType(a.modCategory) ?? undefined;
@@ -2886,12 +3150,15 @@ export function buildStandardRegistryJson(
         normalizeCanonicalContentType(a.contentType) ?? resolvedModCategory ?? fallbackSemantic;
       return {
         id: `${manifest.modId}:${a.id}`,
-        type: resolvedSemantic,
+        type: 'asset' as const,
         contentType: resolvedSemantic,
         assetType: a.type === '3d-model' ? ('model3d' as const) : a.type,
+        name: a.name,
         displayName: a.name,
         category: resolvedModCategory ?? resolvedSemantic,
-        modelAsset: a.path,
+        path: cleanPath,
+        ...(a.type === '3d-model' ? { model: cleanPath, modelAsset: cleanPath } : {}),
+        ...(a.type === 'audio' ? { audioPath: cleanPath } : {}),
         enabled: true,
       };
     });
@@ -2902,14 +3169,8 @@ export function buildStandardRegistryJson(
   if (contents.items.length > 0) computedActiveDataFiles.items = CONTENT_FILE_PATHS.item;
   if (contents.weapons.length > 0) computedActiveDataFiles.weapons = CONTENT_FILE_PATHS.weapon;
   if (contents.armor.length > 0) computedActiveDataFiles.armor = CONTENT_FILE_PATHS.armor;
-  if (contents.npcs.length > 0) {
-    computedActiveDataFiles.npcs = CONTENT_FILE_PATHS.npc;
-    computedActiveDataFiles.characters = 'data/characters.json';
-  }
-  if (contents.monsters.length > 0) {
-    computedActiveDataFiles.monsters = CONTENT_FILE_PATHS.monster;
-    computedActiveDataFiles.creatures = 'data/creatures.json';
-  }
+  if (contents.npcs.length > 0) computedActiveDataFiles.npcs = CONTENT_FILE_PATHS.npc;
+  if (contents.monsters.length > 0) computedActiveDataFiles.monsters = CONTENT_FILE_PATHS.monster;
   if (contents.quests.length > 0) computedActiveDataFiles.quests = CONTENT_FILE_PATHS.quest;
   if (contents.recipes.length > 0) computedActiveDataFiles.recipes = CONTENT_FILE_PATHS.recipe;
   if (contents.buildings.length > 0) computedActiveDataFiles.buildings = CONTENT_FILE_PATHS.building;
@@ -2970,9 +3231,8 @@ export function buildStandardRegistryJson(
         assets: assets.length,
       },
       dataFiles: resolvedDataFiles,
-      content: allEntries,
       assets: assetRegistryRecords,
-      entries: [...allEntries, ...standaloneAssetEntries],
+      entries: [...uniqueContentEntries, ...standaloneAssetEntries],
     },
     null,
     2
@@ -3076,8 +3336,15 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
         ? parsed.entries.filter((entry) => entry?.ruleSource !== 'content_spawn_config')
         : parsed.entries;
     return filteredEntries.map((item, idx) => {
+      const safeItem = stripPrototypePollution(item) as Record<string, unknown>;
+      const rawName =
+        (typeof safeItem.name === 'string' && safeItem.name) ||
+        (prefix === 'quest' ? resolveCanonicalQuestTitle(safeItem) : '') ||
+        (prefix === 'building' || prefix === 'wobj'
+          ? resolveCanonicalEnglishName(safeItem)
+          : '');
       const nameMerged = mergeLocalizedField(
-        item.name,
+        rawName,
         item.translations?.name ?? item.localized?.name
       );
       const descMerged = mergeLocalizedField(
@@ -3092,7 +3359,6 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
             }
           : item.translations;
 
-      const safeItem = stripPrototypePollution(item) as Record<string, unknown>;
       const cleanCustomProps = sanitizeCustomProperties(safeItem.customProperties);
       const itemExtensions =
         safeItem.extensions && typeof safeItem.extensions === 'object' && !Array.isArray(safeItem.extensions)
@@ -3110,6 +3376,22 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
           : {}),
         uid: item.uid || `${prefix}_${idx}_${Date.now().toString(36)}`,
       };
+
+      if (prefix === 'recipe') {
+        const { resultItemId, resultQuantity } = resolveCanonicalRecipeResult(hydrated);
+        if (resultItemId) hydrated.outputItemId = resultItemId;
+        hydrated.outputQuantity = resultQuantity;
+      }
+      if (prefix === 'audio') {
+        const audioPath = resolveCanonicalAudioPath(hydrated);
+        if (audioPath) hydrated.assetPath = audioPath;
+      }
+      if (prefix === 'spawn' && typeof safeItem.targetContentType === 'string') {
+        hydrated.extensions = {
+          ...(itemExtensions ?? {}),
+          targetContentType: safeItem.targetContentType,
+        };
+      }
 
       if (typeof hydrated.interactionPrompt === 'string' && item.localized?.interactionPrompt) {
         const promptMerged = mergeLocalizedField(

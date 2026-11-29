@@ -202,7 +202,11 @@ export const QuestEditorForm: React.FC<QuestEditorFormProps> = ({
             )}
           </FieldShell>
 
-          <FieldShell label={t('form.giverNpcId')}>
+          <FieldShell
+            label={t('form.giverNpcId')}
+            required
+            error={findFieldError(issues, 'giverNpcId')}
+          >
             <input
               type="text"
               dir="ltr"
@@ -241,6 +245,12 @@ export const QuestEditorForm: React.FC<QuestEditorFormProps> = ({
             {t('form.addObjective')}
           </button>
         </div>
+
+        {findFieldError(issues, 'objectives') && (
+          <div className="px-3 py-1.5 rounded border border-red-500/30 bg-red-500/10 text-[11px] text-red-600 dark:text-red-300">
+            {findFieldError(issues, 'objectives')}
+          </div>
+        )}
 
         {quest.objectives.map((obj, idx) => {
           const targetDatalist =
@@ -891,6 +901,12 @@ export const CraftingEditorForm: React.FC<CraftingEditorFormProps> = ({
             {t('form.addIngredient')}
           </button>
         </div>
+
+        {findFieldError(issues, 'ingredients') && (
+          <div className="px-3 py-1.5 rounded border border-red-500/30 bg-red-500/10 text-[11px] text-red-600 dark:text-red-300">
+            {findFieldError(issues, 'ingredients')}
+          </div>
+        )}
 
         {recipe.ingredients.map((ing, idx) => (
           <div

@@ -357,7 +357,7 @@ export const AudioConfigForm: React.FC<{
           value={cue.assetPath}
           assetType="audio"
           assets={assets}
-          placeholder="assets/audio/sfx.ogg"
+          placeholder="assets/sounds/sfx.ogg"
           error={findFieldError(issues, 'assetPath')}
           onChange={(assetPath) => onPatch({ assetPath })}
         />

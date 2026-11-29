@@ -73,6 +73,7 @@ import {
   validateSupportedGameVersion,
   WOA_MOD_API_VERSION,
 } from '@/src/core/api/woaModApiSpec';
+import { validateCanonicalRegistryDocument } from '@/src/core/schema/woamodCanonicalSchema';
 import { t, type TranslationKey } from '@/src/i18n';
 import {
   validateModId,
@@ -1148,40 +1149,28 @@ export async function validateModProject(
                   }
                 }
               }
-              const regArray = Array.isArray(parsed.entries)
-                ? parsed.entries
-                : Array.isArray(parsed.content)
-                  ? parsed.content
-                  : null;
-              if (!regArray) {
-                pushIssue('error', 'INVALID_REGISTRY_SCHEMA', 'data', {
-                  file: file.path,
-                  object: t('validator.obj.registry'),
-                  property: 'entries',
-                  problem: t('validator.invalidRegistryProblem'),
-                  suggestion: t('validator.invalidRegistrySuggestion'),
-                  targetType: 'file',
-                  targetRef: file.path,
-                });
-              } else {
-                for (const item of regArray) {
-                  if (!item || typeof item !== 'object') continue;
-                  const rec = item as Record<string, unknown>;
-                  if (
-                    isDisallowedGenericDataCategory(rec.category) ||
-                    isDisallowedGenericDataCategory(rec.contentType) ||
-                    isDisallowedGenericDataCategory(rec.type)
-                  ) {
-                    pushIssue('error', 'INVALID_ASSET_CATEGORY', 'data', {
-                      file: file.path,
-                      object: String(rec.id ?? rec.displayName ?? t('validator.obj.registry')),
-                      property: 'contentType',
-                      problem: `Unsupported generic category "data" in ${file.path} for entry "${String(rec.id ?? '?')}". Use a specific canonical contentType (weapon, npc, monster, building, item, etc.).`,
-                      suggestion: 'Replace generic "data" with the entity semantic contentType.',
-                      targetType: 'file',
-                      targetRef: file.path,
-                    });
-                  }
+              const regValidation = validateCanonicalRegistryDocument(parsed, file.path);
+              if (regValidation.errors.length > 0) {
+                for (const regErr of regValidation.errors) {
+                  const issueCode =
+                    regErr.code === 'DUPLICATE_REGISTRY_ID' || regErr.code === 'DUPLICATE_REGISTRY_ARRAY'
+                      ? 'DUPLICATE_OBJECT_ID'
+                      : regErr.code === 'INVALID_ASSET_CATEGORY'
+                        ? 'INVALID_ASSET_CATEGORY'
+                        : regErr.code === 'INVALID_REGISTRY_SCHEMA'
+                          ? 'INVALID_REGISTRY_SCHEMA'
+                          : 'INVALID_OBJECT_PROPERTY';
+                  const issueCat =
+                    issueCode === 'DUPLICATE_OBJECT_ID' ? 'identifiers' : 'data';
+                  pushIssue('error', issueCode, issueCat, {
+                    file: file.path,
+                    object: regErr.entryId || t('validator.obj.registry'),
+                    property: regErr.category || 'entries',
+                    problem: regErr.message,
+                    suggestion: t('validator.invalidRegistrySuggestion'),
+                    targetType: 'file',
+                    targetRef: file.path,
+                  });
                 }
               }
             } else if (
@@ -3168,16 +3157,12 @@ export async function validateModProject(
   const registryNodeForChecks = files.find((f) => f.path === 'data/registry.json');
   if (registryNodeForChecks?.content?.trim()) {
     try {
-      const regJson = JSON.parse(registryNodeForChecks.content) as {
-        content?: Array<Record<string, unknown>>;
-        entries?: Array<Record<string, unknown>>;
-      };
-      const allRegistryItems = [
-        ...(Array.isArray(regJson.content) ? regJson.content : []),
-        ...(Array.isArray(regJson.entries) ? regJson.entries : []),
-      ];
+      const regJson = JSON.parse(registryNodeForChecks.content) as Record<string, unknown>;
+      const allRegistryItems = validateCanonicalRegistryDocument(
+        regJson,
+        'data/registry.json'
+      ).entries;
       for (const entry of allRegistryItems) {
-        if (!entry || typeof entry !== 'object') continue;
         const modelRef =
           typeof entry.modelAsset === 'string'
             ? entry.modelAsset.trim()

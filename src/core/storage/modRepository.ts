@@ -2,6 +2,7 @@ import {
   CURRENT_GAME_VERSION,
   DEFAULT_GAME_VERSION,
   compareGameVersions,
+  normalizeModManifest,
   validateSupportedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
 import {
@@ -163,6 +164,27 @@ export async function listProjects(): Promise<ModProject[]> {
       // Keep IndexedDB projects safely
     }
   }
+
+  rows = rows.map((proj) => {
+    if (!proj?.manifest) return proj;
+    const norm = normalizeModManifest(proj.manifest, { mode: 'import' });
+    if (
+      norm.modApi.resolution === 'legacy_semver_upgraded' ||
+      norm.modApi.resolution === 'legacy_missing_default'
+    ) {
+      return {
+        ...proj,
+        manifest: {
+          ...proj.manifest,
+          modApiVersion: norm.manifest.modApiVersion,
+          ...(norm.minModApi?.resolution === 'legacy_semver_upgraded'
+            ? { minModApiVersion: norm.manifest.minModApiVersion }
+            : {}),
+        },
+      };
+    }
+    return proj;
+  });
 
   rows.sort(
     (a, b) =>

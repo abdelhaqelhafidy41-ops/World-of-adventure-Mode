@@ -28,6 +28,7 @@ import {
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
   DEFAULT_GAME_VERSION,
+  MAX_SUPPORTED_MOD_API_VERSION,
   MIN_SUPPORTED_GAME_VERSION,
   SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS,
   WOA_MOD_API_VERSION,
@@ -39,6 +40,8 @@ import {
   incrementPatchVersion,
   isGameVersionInCompatibilityRange,
   migrateManifestGameCompatibility,
+  normalizeModManifest,
+  parseModApiVersion,
   parseSupportedGameVersionInput,
   resolveModGameVersionRange,
   validateMaxGameVersion,
@@ -1618,6 +1621,7 @@ test('Backward compatibility: v1 and v2 .woamod archives without spawnConfig imp
       $schema: `woa.mod.v${schemaVer}`,
       schemaVersion: schemaVer,
       packageFormatVersion: schemaVer,
+      ...(schemaVer >= 2 ? { modApiVersion: 1 } : {}),
       modId: `com.test.legacy_v${schemaVer}`,
       name: `Legacy v${schemaVer} Mod`,
       version: '1.0.0',
@@ -3279,7 +3283,7 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
     description: 'Targets 1.1.24 numerically but requires an unsupported API & capability.',
     supportedGameVersion: '1.1.24',
     minGameVersion: '1.1.24',
-    minModApiVersion: '2.0.0',
+    minModApiVersion: 2,
     requiredCapabilities: ['future.hologram.engine'],
     categories: ['Items'],
     templateId: 'blank',
@@ -3302,6 +3306,7 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
     JSON.stringify({
       $schema: 'woa.mod.v1',
       schemaVersion: 2,
+      modApiVersion: 1,
       modId: 'com.test.legacy_string_compat',
       name: 'Legacy String Compatibility Mod',
       version: '1.0.0',
@@ -3787,7 +3792,8 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
     gameCompatibility: {
       currentGameVersion?: string;
       minSupportedGameVersion: string;
-      modApiVersion: string;
+      modApiVersion: number;
+      maximumSupportedModApiVersion: number;
       contentSchemaVersion: number;
       packageFormatVersion: number;
     };
@@ -3798,6 +3804,10 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   assert.equal(GAME_COMPATIBILITY_CONFIG.currentGameVersion, CURRENT_GAME_VERSION);
   assert.equal(GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion, versionJson.gameCompatibility.minSupportedGameVersion);
   assert.equal(GAME_COMPATIBILITY_CONFIG.modApiVersion, versionJson.gameCompatibility.modApiVersion);
+  assert.equal(
+    GAME_COMPATIBILITY_CONFIG.maximumSupportedModApiVersion,
+    versionJson.gameCompatibility.maximumSupportedModApiVersion
+  );
   assert.equal(GAME_COMPATIBILITY_CONFIG.contentSchemaVersion, versionJson.gameCompatibility.contentSchemaVersion);
   assert.equal(GAME_COMPATIBILITY_CONFIG.packageFormatVersion, versionJson.gameCompatibility.packageFormatVersion);
   assert.ok(GAME_COMPATIBILITY_CONFIG.gameVersionSource.length > 0);
@@ -3807,6 +3817,7 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   assert.equal(buildMeta.modCreatorVersion, APP_VERSION);
   assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
   assert.equal(WOA_MOD_API_VERSION, GAME_COMPATIBILITY_CONFIG.modApiVersion);
+  assert.equal(MAX_SUPPORTED_MOD_API_VERSION, GAME_COMPATIBILITY_CONFIG.maximumSupportedModApiVersion);
   assert.equal(CURRENT_MOD_CONTENT_SCHEMA_VERSION, GAME_COMPATIBILITY_CONFIG.contentSchemaVersion);
   assert.equal(WOA_PACKAGE_FORMAT_VERSION, GAME_COMPATIBILITY_CONFIG.packageFormatVersion);
 
@@ -4086,6 +4097,314 @@ test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict rele
     assert.match(output, new RegExp(`OK:${expectedVer.replace(/\./g, '\\.')}`));
   }
 });
+
+test('MOD API VERSION NORMALIZATION & COMPATIBILITY SUITE (Tests A-G + Skyreach Relics & Content Preservation)', async () => {
+  // Test A: New mod creation + Skyreach Relics starter mod receive numeric integer modApiVersion === 1
+  assert.equal(typeof WOA_MOD_API_VERSION, 'number');
+  assert.equal(WOA_MOD_API_VERSION, 1);
+  assert.equal(MAX_SUPPORTED_MOD_API_VERSION, 1);
+
+  const created = createModProject({
+    modId: 'com.test.api_new_mod',
+    name: 'API Integer New Mod',
+    version: '1.0.0',
+    author: 'Tester',
+    description: 'Verifies numeric integer modApiVersion = 1.',
+    supportedGameVersion: DEFAULT_GAME_VERSION,
+    categories: ['Items'],
+    templateId: 'blank',
+  });
+  assert.equal(created.manifest.modApiVersion, 1);
+  assert.equal(typeof created.manifest.modApiVersion, 'number');
+
+  const createdExp = await exportModArchiveBlob(created, 'universal', { confirmWarnings: true });
+  const createdZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+  const createdModJson = JSON.parse(await createdZip.file('mod.json')!.async('string')) as Record<string, unknown>;
+  const createdCompatJson = JSON.parse(await createdZip.file('compatibility.json')!.async('string')) as Record<string, unknown>;
+  assert.equal(createdModJson.modApiVersion, 1);
+  assert.equal(createdModJson.minModApiVersion, 1);
+  assert.equal(typeof createdModJson.modApiVersion, 'number');
+  assert.equal(createdCompatJson.modApiVersion, 1);
+  assert.equal(createdCompatJson.maximumSupportedModApiVersion, 1);
+
+  // Test B: Imported .woamod with modApiVersion: 1 passes against runtime max 1
+  const reimportedCreated = await importModFromFile(
+    new File([await createdExp.blob.arrayBuffer()], 'api_new_mod.woamod', { type: 'application/zip' })
+  );
+  assert.equal(reimportedCreated.manifest.modApiVersion, 1);
+  const reimportedVal = await validateModProject(reimportedCreated, [reimportedCreated], 'universal');
+  assert.equal(reimportedVal.errorCount, 0, JSON.stringify(reimportedVal.issues));
+  assert.equal(reimportedVal.modApiVersion, 1);
+  assert.equal(reimportedVal.compatibility?.modApiCompatible, true);
+  const reimportedDiag = await diagnoseWoamodPackage(new Uint8Array(await createdExp.blob.arrayBuffer()));
+  assert.equal(reimportedDiag.valid, true, JSON.stringify(reimportedDiag.errors));
+  assert.equal(reimportedDiag.modApiVersion, 1);
+
+  // Test C: Higher unsupported API version (modApiVersion: 2) rejected against runtime max 1
+  const futureApiCompat = evaluateModCompatibility({
+    manifest: {
+      supportedGameVersion: CURRENT_GAME_VERSION,
+      minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      modApiVersion: 2,
+      schemaVersion: 2,
+      packageFormatVersion: 2,
+    },
+  });
+  assert.equal(futureApiCompat.modApiCompatible, false);
+  assert.equal(futureApiCompat.compatible, false);
+  assert.ok(futureApiCompat.reasons.some((r) => /Mod API v2.*v1/i.test(r)), JSON.stringify(futureApiCompat.reasons));
+
+  const futureApiProj: ModProject = {
+    ...created,
+    manifest: { ...created.manifest, modApiVersion: 2 },
+    files: created.files.map((f) =>
+      f.path === 'mod.manifest.json'
+        ? { ...f, content: JSON.stringify({ ...created.manifest, modApiVersion: 2 }, null, 2) }
+        : f
+    ),
+  };
+  const futureApiVal = await validateModProject(futureApiProj, [futureApiProj], 'universal');
+  assert.ok(
+    futureApiVal.issues.some((i) => i.severity === 'error' && i.code === 'INCOMPATIBLE_MOD_API_VERSION'),
+    JSON.stringify(futureApiVal.issues)
+  );
+  await assert.rejects(
+    () => exportModArchiveBlob(futureApiProj, 'universal', { confirmWarnings: true }),
+    ExportBlockedError
+  );
+
+  const futureApiZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+  futureApiZip.file('mod.json', JSON.stringify({ ...createdModJson, modApiVersion: 2 }));
+  const futureApiDiag = await diagnoseWoamodPackage(await futureApiZip.generateAsync({ type: 'uint8array' }));
+  assert.equal(futureApiDiag.valid, false);
+  assert.equal(futureApiDiag.modApiVersion, 2);
+  assert.ok(futureApiDiag.errors.some((e) => /Mod API v2.*v1/i.test(e)), JSON.stringify(futureApiDiag.errors));
+
+  // Test D: Invalid modApiVersion (-1, "-1", "v-1", NaN, 1.5, "abc", null) reported cleanly, never "v-1"
+  const invalidValues: unknown[] = [-1, '-1', 'v-1', Number.NaN, 1.5, 'abc', null];
+  for (const badVal of invalidValues) {
+    const parsedBad = parseModApiVersion(badVal);
+    assert.equal(parsedBad.status, 'invalid', `Expected ${String(badVal)} to be invalid`);
+
+    const badEval = evaluateModCompatibility({
+      manifest: {
+        supportedGameVersion: CURRENT_GAME_VERSION,
+        minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+        modApiVersion: badVal as number,
+        schemaVersion: 2,
+        packageFormatVersion: 2,
+      },
+    });
+    assert.equal(badEval.modApiCompatible, false);
+    assert.equal(badEval.compatible, false);
+    assert.ok(
+      badEval.reasons.some((r) => /invalid or missing Mod API version/i.test(r)),
+      `Unexpected reason for ${String(badVal)}: ${JSON.stringify(badEval.reasons)}`
+    );
+    assert.ok(
+      !badEval.reasons.some((r) => /v-1/i.test(r)),
+      `Must never emit v-1 for ${String(badVal)}: ${JSON.stringify(badEval.reasons)}`
+    );
+
+    const badProj: ModProject = {
+      ...created,
+      manifest: { ...created.manifest, modApiVersion: badVal as number },
+      files: created.files.map((f) =>
+        f.path === 'mod.manifest.json'
+          ? {
+              ...f,
+              content: JSON.stringify(
+                { ...created.manifest, modApiVersion: Number.isNaN(badVal as number) ? 'NaN' : badVal },
+                null,
+                2
+              ),
+            }
+          : f
+      ),
+    };
+    const badValReport = await validateModProject(badProj, [badProj], 'universal');
+    assert.ok(
+      badValReport.issues.some((i) => i.severity === 'error' && i.code === 'INVALID_MOD_API_VERSION'),
+      `Expected INVALID_MOD_API_VERSION for ${String(badVal)}: ${JSON.stringify(badValReport.issues)}`
+    );
+    assert.ok(
+      !badValReport.issues.some((i) => /v-1/i.test(i.problem)),
+      `Validator must never emit v-1 for ${String(badVal)}`
+    );
+    await assert.rejects(
+      () => exportModArchiveBlob(badProj, 'universal', { confirmWarnings: true }),
+      ExportBlockedError
+    );
+
+    const tamperedZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+    tamperedZip.file(
+      'mod.json',
+      JSON.stringify({
+        ...createdModJson,
+        modApiVersion: Number.isNaN(badVal as number) ? 'NaN' : badVal,
+      })
+    );
+    const badDiag = await diagnoseWoamodPackage(await tamperedZip.generateAsync({ type: 'uint8array' }));
+    assert.equal(badDiag.valid, false);
+    assert.equal(badDiag.modApiVersion, undefined);
+    assert.ok(
+      badDiag.errors.some((e) => /invalid or missing Mod API version/i.test(e)),
+      `Expected diagnostic invalid/missing error for ${String(badVal)}: ${JSON.stringify(badDiag.errors)}`
+    );
+    assert.ok(!badDiag.errors.some((e) => /v-1/i.test(e)));
+  }
+
+  // Test E: Missing modApiVersion -> legacy v1 applies policy (1), v2 rejects clearly as missing (never -1)
+  const legacyMissingZip = new JSZip();
+  legacyMissingZip.file(
+    'mod.json',
+    JSON.stringify({
+      $schema: 'woa.mod.v1',
+      schemaVersion: 1,
+      packageFormatVersion: 1,
+      modId: 'com.test.legacy_missing_api',
+      name: 'Legacy Missing API',
+      version: '1.0.0',
+      author: 'OldDev',
+      description: 'Legacy v1 package omitting modApiVersion.',
+      supportedGameVersion: '1.1.24',
+      minGameVersion: '1.1.24',
+      categories: ['Items'],
+    })
+  );
+  legacyMissingZip.file(
+    'data/registry.json',
+    JSON.stringify({
+      schemaVersion: 1,
+      modId: 'com.test.legacy_missing_api',
+      categories: ['Items'],
+      entries: [],
+    })
+  );
+  legacyMissingZip.file(
+    'data/items.json',
+    JSON.stringify({
+      schemaVersion: 1,
+      contentType: 'items',
+      entries: [
+        {
+          id: 'com.test.legacy_missing_api:coin',
+          name: 'Old Coin',
+          description: 'An ancient coin from v1.',
+          icon: 'woa:icons/coin',
+          category: 'consumable',
+          rarity: 'common',
+          stackSize: 64,
+          weight: 0.1,
+          value: 10,
+        },
+      ],
+    })
+  );
+  const legacyMissingBytes = await legacyMissingZip.generateAsync({ type: 'uint8array' });
+  const legacyMissingDiag = await diagnoseWoamodPackage(legacyMissingBytes);
+  assert.equal(legacyMissingDiag.valid, true, JSON.stringify(legacyMissingDiag.errors));
+  assert.equal(legacyMissingDiag.modApiVersion, 1);
+
+  const importedLegacyMissing = await importModFromFile(
+    new File([await legacyMissingZip.generateAsync({ type: 'blob' })], 'legacy_missing.woamod')
+  );
+  assert.equal(importedLegacyMissing.manifest.modApiVersion, 1);
+  assert.equal(importedLegacyMissing.manifest.supportedGameVersion, '1.1.24');
+  assert.equal(importedLegacyMissing.manifest.minGameVersion, '1.1.24');
+  assert.equal(importedLegacyMissing.manifest.maxGameVersion, undefined);
+  const legacyReExported = await exportModArchiveBlob(importedLegacyMissing, 'universal', { confirmWarnings: true });
+  const legacyReExportZip = await JSZip.loadAsync(await legacyReExported.blob.arrayBuffer());
+  const legacyReExportJson = JSON.parse(await legacyReExportZip.file('mod.json')!.async('string')) as Record<string, unknown>;
+  assert.equal(legacyReExportJson.modApiVersion, 1);
+
+  // Missing modApiVersion on v2 manifest must fail cleanly as MISSING_MOD_API_VERSION (never -1)
+  const v2MissingNorm = normalizeModManifest(
+    {
+      schemaVersion: 2,
+      packageFormatVersion: 2,
+      modId: 'com.test.v2_missing_api',
+      supportedGameVersion: CURRENT_GAME_VERSION,
+    },
+    { mode: 'runtime' }
+  );
+  assert.equal(v2MissingNorm.modApi.compatible, false);
+  assert.equal(v2MissingNorm.modApi.errorCode, 'MISSING_MOD_API_VERSION');
+  assert.equal(v2MissingNorm.modApi.resolvedVersion, undefined);
+
+  const v2MissingZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+  const v2MissingManifest = { ...createdModJson };
+  delete v2MissingManifest.modApiVersion;
+  delete v2MissingManifest.modApiSchema;
+  v2MissingZip.file('mod.json', JSON.stringify(v2MissingManifest));
+  const v2MissingDiag = await diagnoseWoamodPackage(await v2MissingZip.generateAsync({ type: 'uint8array' }));
+  assert.equal(v2MissingDiag.valid, false);
+  assert.ok(v2MissingDiag.errors.some((e) => /invalid or missing Mod API version/i.test(e)));
+  assert.ok(!v2MissingDiag.errors.some((e) => /v-1/i.test(e)));
+
+  // Test F: Round-trip preservation (including modApiVersion: 0 and legacy "1.0.0" upgrade on import)
+  const apiZeroZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+  apiZeroZip.file('mod.json', JSON.stringify({ ...createdModJson, modApiVersion: 0, minModApiVersion: 0 }));
+  const importedZero = await importModFromFile(
+    new File([await apiZeroZip.generateAsync({ type: 'blob' })], 'api_zero.woamod')
+  );
+  assert.equal(importedZero.manifest.modApiVersion, 0);
+  const zeroVal = await validateModProject(importedZero, [importedZero], 'universal');
+  assert.equal(zeroVal.errorCount, 0, JSON.stringify(zeroVal.issues));
+  assert.equal(zeroVal.modApiVersion, 0);
+
+  const legacySemverZip = await JSZip.loadAsync(await createdExp.blob.arrayBuffer());
+  legacySemverZip.file('mod.json', JSON.stringify({ ...createdModJson, modApiVersion: '1.0.0', minModApiVersion: '1.0.0' }));
+  const importedSemver = await importModFromFile(
+    new File([await legacySemverZip.generateAsync({ type: 'blob' })], 'legacy_semver.woamod')
+  );
+  assert.equal(importedSemver.manifest.modApiVersion, 1);
+  assert.equal(importedSemver.manifest.minModApiVersion, 1);
+
+  // Test G: Game version, creator version, schema version remain decoupled from integer modApiVersion
+  assert.equal(APP_VERSION, '1.0.0');
+  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert.equal(CURRENT_MOD_CONTENT_SCHEMA_VERSION, 2);
+  assert.equal(WOA_MOD_API_VERSION, 1);
+
+  // Skyreach Relics full pipeline + preservation of all content categories & directories
+  const skyreach = createStarterSampleProject();
+  assert.equal(skyreach.manifest.modApiVersion, 1);
+  const skyreachVal = await validateModProject(skyreach, [skyreach], 'universal');
+  assert.equal(skyreachVal.errorCount, 0, JSON.stringify(skyreachVal.issues));
+  assert.equal(skyreachVal.modApiVersion, 1);
+  const skyreachExp = await exportModArchiveBlob(skyreach, 'universal', { confirmWarnings: true });
+  const skyreachBytes = new Uint8Array(await skyreachExp.blob.arrayBuffer());
+  const skyreachDiag = await diagnoseWoamodPackage(skyreachBytes, skyreach);
+  assert.equal(skyreachDiag.valid, true, JSON.stringify(skyreachDiag.errors));
+  assert.equal(skyreachDiag.modApiVersion, 1);
+  assert.ok(skyreachDiag.contentCounts.weapons > 0);
+  assert.ok(skyreachDiag.contentCounts.items > 0);
+  assert.ok(skyreachDiag.contentCounts.npcs > 0);
+  assert.ok(skyreachDiag.contentCounts.buildings > 0);
+  assert.ok(skyreachDiag.contentCounts.quests > 0);
+
+  const skyreachZip = await JSZip.loadAsync(skyreachBytes);
+  const skyreachModJson = JSON.parse(await skyreachZip.file('mod.json')!.async('string')) as Record<string, unknown>;
+  assert.equal(skyreachModJson.modApiVersion, 1);
+  assert.equal(skyreachModJson.currentGameVersion, CURRENT_GAME_VERSION);
+  assert.equal(skyreachModJson.minSupportedGameVersion, '1.1.24');
+  assert.ok(skyreachZip.file('data/weapons.json'));
+  assert.ok(skyreachZip.file('data/items.json'));
+  assert.ok(skyreachZip.file('data/npcs.json'));
+  assert.ok(skyreachZip.file('data/buildings.json'));
+  assert.ok(skyreachZip.file('data/quests.json'));
+  assert.ok(skyreachZip.file('localization/en.json'));
+
+  const reimportedSkyreach = await importModFromFile(
+    new File([skyreachBytes.buffer], 'skyreach_relics.woamod', { type: 'application/zip' })
+  );
+  assert.equal(reimportedSkyreach.manifest.modApiVersion, 1);
+  const reimportedSkyreachVal = await validateModProject(reimportedSkyreach, [reimportedSkyreach], 'universal');
+  assert.equal(reimportedSkyreachVal.errorCount, 0, JSON.stringify(reimportedSkyreachVal.issues));
+  assert.equal(reimportedSkyreachVal.modApiVersion, 1);
+});
+
 
 
 

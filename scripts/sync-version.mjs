@@ -38,6 +38,17 @@ const modApiVerArg =
 
 const versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
 
+const parseIntegerApiVersion = (raw) => {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const m = /^v?(0|[1-9]\d*)$/i.exec(raw.trim());
+    return m ? Number(m[1]) : null;
+  }
+  return null;
+};
+
 if (!checkOnly && (minGameVerArg || modApiVerArg)) {
   const nextGameCompat = { ...(versionMeta.gameCompatibility ?? {}) };
   if (minGameVerArg) {
@@ -49,9 +60,9 @@ if (!checkOnly && (minGameVerArg || modApiVerArg)) {
     nextGameCompat.minSupportedGameVersion = normMin;
   }
   if (modApiVerArg) {
-    const normApi = normalizeGameVersionTag(modApiVerArg);
-    if (!normApi) {
-      console.error(`Invalid modApiVersion: "${modApiVerArg}"`);
+    const normApi = parseIntegerApiVersion(modApiVerArg);
+    if (normApi === null) {
+      console.error(`Invalid modApiVersion: "${modApiVerArg}". Expected non-negative integer (e.g. 1).`);
       process.exit(1);
     }
     nextGameCompat.modApiVersion = normApi;
@@ -78,14 +89,20 @@ if (!gameCompatibility || typeof gameCompatibility !== 'object') {
 const {
   minSupportedGameVersion,
   modApiVersion,
+  maximumSupportedModApiVersion,
   contentSchemaVersion,
 } = gameCompatibility;
 if (!normalizeGameVersionTag(minSupportedGameVersion)) {
   console.error(`Invalid gameCompatibility.minSupportedGameVersion: "${minSupportedGameVersion}"`);
   process.exit(1);
 }
-if (!normalizeGameVersionTag(modApiVersion)) {
-  console.error(`Invalid gameCompatibility.modApiVersion: "${modApiVersion}"`);
+if (!Number.isInteger(modApiVersion) || modApiVersion < 0) {
+  console.error(`Invalid gameCompatibility.modApiVersion: "${modApiVersion}". Expected non-negative integer.`);
+  process.exit(1);
+}
+const effectiveMaxModApi = maximumSupportedModApiVersion ?? modApiVersion;
+if (!Number.isInteger(effectiveMaxModApi) || effectiveMaxModApi < modApiVersion) {
+  console.error(`Invalid gameCompatibility.maximumSupportedModApiVersion: "${effectiveMaxModApi}"`);
   process.exit(1);
 }
 if (!Number.isInteger(contentSchemaVersion) || contentSchemaVersion < 1) {

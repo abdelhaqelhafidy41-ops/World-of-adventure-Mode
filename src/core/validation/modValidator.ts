@@ -61,8 +61,10 @@ import {
   getSemanticContentTypeForFilePath,
   isDisallowedGenericDataCategory,
   isPackageMetadataFilePath,
+  MAX_SUPPORTED_MOD_API_VERSION,
   MIN_SUPPORTED_GAME_VERSION,
   normalizeCanonicalContentType,
+  normalizeModManifest,
   resolveModGameVersionRange,
   SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS,
   isSupportedContentSchemaVersion,
@@ -491,6 +493,7 @@ export async function validateModProject(
       ? 'mod.json'
       : 'mod.manifest.json';
   let detectedSchemaVersion: number | undefined;
+  let emittedManifestFileModApiError = false;
   const supportedSchemaListText = SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS.map((v) => `v${v}`).join(', ');
 
   // ---------------------------------------------------------------------------
@@ -580,6 +583,77 @@ export async function validateModProject(
                 if (pv !== null) {
                   detectedSchemaVersion = pv;
                 }
+              }
+            }
+            const nodeApiNorm = normalizeModManifest(parsed as Record<string, unknown>, {
+              mode: 'validate',
+              maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+            });
+            if (!nodeApiNorm.modApi.compatible) {
+              emittedManifestFileModApiError = true;
+              const code = nodeApiNorm.modApi.errorCode ?? 'INVALID_MOD_API_VERSION';
+              if (code === 'INCOMPATIBLE_MOD_API_VERSION') {
+                pushIssue('error', code, 'manifest', {
+                  file: node.path,
+                  object: t('validator.obj.manifest'),
+                  property: 'modApiVersion',
+                  problem: t('validator.incompatibleModApiProblem', {
+                    requiredApi: String(
+                      nodeApiNorm.modApi.resolvedVersion ?? MAX_SUPPORTED_MOD_API_VERSION
+                    ),
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  suggestion: t('validator.incompatibleModApiSuggestion', {
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  targetType: 'file',
+                  targetRef: node.path,
+                });
+              } else {
+                pushIssue('error', code, 'manifest', {
+                  file: node.path,
+                  object: t('validator.obj.manifest'),
+                  property: 'modApiVersion',
+                  problem: t('validator.invalidOrMissingModApiProblem'),
+                  suggestion: t('validator.invalidOrMissingModApiSuggestion', {
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  targetType: 'file',
+                  targetRef: node.path,
+                });
+              }
+            } else if (nodeApiNorm.minModApi && !nodeApiNorm.minModApi.compatible) {
+              emittedManifestFileModApiError = true;
+              const code = nodeApiNorm.minModApi.errorCode ?? 'INVALID_MOD_API_VERSION';
+              if (code === 'INCOMPATIBLE_MOD_API_VERSION') {
+                pushIssue('error', code, 'manifest', {
+                  file: node.path,
+                  object: t('validator.obj.manifest'),
+                  property: 'minModApiVersion',
+                  problem: t('validator.incompatibleModApiProblem', {
+                    requiredApi: String(
+                      nodeApiNorm.minModApi.resolvedVersion ?? MAX_SUPPORTED_MOD_API_VERSION
+                    ),
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  suggestion: t('validator.incompatibleModApiSuggestion', {
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  targetType: 'file',
+                  targetRef: node.path,
+                });
+              } else {
+                pushIssue('error', code, 'manifest', {
+                  file: node.path,
+                  object: t('validator.obj.manifest'),
+                  property: 'minModApiVersion',
+                  problem: t('validator.invalidOrMissingModApiProblem'),
+                  suggestion: t('validator.invalidOrMissingModApiSuggestion', {
+                    currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+                  }),
+                  targetType: 'file',
+                  targetRef: node.path,
+                });
               }
             }
             if (parsed.modId && parsed.modId !== manifest.modId) {
@@ -3418,20 +3492,34 @@ export async function validateModProject(
   }
 
   const resolvedRange = resolveModGameVersionRange(manifest);
+  const resolvedSchemaVersionForEval =
+    detectedSchemaVersion ??
+    (manifest.packageFormatVersion && isSupportedContentSchemaVersion(manifest.packageFormatVersion)
+      ? parseSchemaVersionNumber(manifest.packageFormatVersion) ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION
+      : CURRENT_MOD_CONTENT_SCHEMA_VERSION);
+  const normalizedManifestEval = normalizeModManifest(
+    {
+      ...(manifest as unknown as Record<string, unknown>),
+      ...(manifest.schemaVersion === undefined && detectedSchemaVersion !== undefined
+        ? { schemaVersion: detectedSchemaVersion }
+        : {}),
+    },
+    {
+      mode: 'validate',
+      maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+    }
+  );
   const compatEval = evaluateModCompatibility(
     {
-      manifest,
+      manifest: manifest as unknown as ModManifest & Record<string, unknown>,
       contents,
-      schemaVersion:
-        detectedSchemaVersion ??
-        (manifest.packageFormatVersion && isSupportedContentSchemaVersion(manifest.packageFormatVersion)
-          ? parseSchemaVersionNumber(manifest.packageFormatVersion) ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION
-          : CURRENT_MOD_CONTENT_SCHEMA_VERSION),
+      schemaVersion: resolvedSchemaVersionForEval,
     },
     {
       currentGameVersion: CURRENT_GAME_VERSION,
       minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
       modApiVersion: WOA_MOD_API_VERSION,
+      maximumSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
     }
   );
 
@@ -3452,22 +3540,42 @@ export async function validateModProject(
     });
   }
 
-  if (!compatEval.modApiCompatible) {
-    const reqApi =
-      manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
-    pushIssue('error', 'INCOMPATIBLE_MOD_API_VERSION', 'manifest', {
-      file: activeManifestFile,
-      object: manifest.name || t('validator.obj.manifest'),
-      property: 'minModApiVersion',
-      problem: t('validator.incompatibleModApiProblem', {
-        requiredApi: reqApi,
-        currentApi: WOA_MOD_API_VERSION,
-      }),
-      suggestion: t('validator.incompatibleModApiSuggestion', {
-        currentApi: WOA_MOD_API_VERSION,
-      }),
-      targetType: 'manifest',
-    });
+  if (!compatEval.modApiCompatible && !emittedManifestFileModApiError) {
+    const failedEval = !normalizedManifestEval.modApi.compatible
+      ? normalizedManifestEval.modApi
+      : normalizedManifestEval.minModApi;
+    const propName = !normalizedManifestEval.modApi.compatible
+      ? 'modApiVersion'
+      : 'minModApiVersion';
+    const errorCode = failedEval?.errorCode ?? 'INVALID_MOD_API_VERSION';
+    if (errorCode === 'INCOMPATIBLE_MOD_API_VERSION') {
+      pushIssue('error', errorCode, 'manifest', {
+        file: activeManifestFile,
+        object: manifest.name || t('validator.obj.manifest'),
+        property: propName,
+        problem: t('validator.incompatibleModApiProblem', {
+          requiredApi: String(
+            failedEval?.resolvedVersion ?? MAX_SUPPORTED_MOD_API_VERSION
+          ),
+          currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+        }),
+        suggestion: t('validator.incompatibleModApiSuggestion', {
+          currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+        }),
+        targetType: 'manifest',
+      });
+    } else {
+      pushIssue('error', errorCode, 'manifest', {
+        file: activeManifestFile,
+        object: manifest.name || t('validator.obj.manifest'),
+        property: propName,
+        problem: t('validator.invalidOrMissingModApiProblem'),
+        suggestion: t('validator.invalidOrMissingModApiSuggestion', {
+          currentApi: String(MAX_SUPPORTED_MOD_API_VERSION),
+        }),
+        targetType: 'manifest',
+      });
+    }
   }
 
   if (!compatEval.capabilitiesCompatible) {
@@ -3557,7 +3665,8 @@ export async function validateModProject(
     compatibilityRangeDisplay: resolvedRange.display,
     compatibilityRangeExpression: resolvedRange.expression,
     modApiVersion:
-      manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION,
+      normalizedManifestEval.effectiveRequiredModApiVersion ??
+      normalizedManifestEval.modApi.resolvedVersion,
     compatibility: compatEval,
     modCreatorVersion: APP_VERSION,
     contentSchemaVersion:

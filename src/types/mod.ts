@@ -341,8 +341,9 @@ export interface ModCapabilityCompatibilitySummary {
 
 export interface ModCompatibilityInfo {
   modApiSchema: string;
-  modApiVersion: string;
-  minModApiVersion?: string;
+  modApiVersion: number;
+  minModApiVersion?: number;
+  maximumSupportedModApiVersion?: number;
   packageFormatVersion: number;
   schemaVersion?: number;
   compatiblePackageFormats: number[];
@@ -409,8 +410,8 @@ export interface ModManifest {
   maximumGameVersion?: string;
   minSupportedGameVersion?: string;
   schemaVersion?: number;
-  modApiVersion?: string;
-  minModApiVersion?: string;
+  modApiVersion?: number;
+  minModApiVersion?: number;
   requiredCapabilities?: string[];
   packageFormatVersion?: number;
   categories: ModCategory[];
@@ -448,7 +449,8 @@ export interface CreateModInput {
   supportedGameVersion: string;
   minGameVersion?: string;
   maxGameVersion?: string;
-  minModApiVersion?: string;
+  modApiVersion?: number;
+  minModApiVersion?: number;
   requiredCapabilities?: string[];
   categories: ModCategory[];
   targetPlatforms?: TargetPlatform[];
@@ -517,7 +519,7 @@ export interface ModValidationReport {
   targetGameVersion?: string;
   compatibilityRangeDisplay?: string;
   compatibilityRangeExpression?: string;
-  modApiVersion?: string;
+  modApiVersion?: number;
   compatibility?: ModCapabilityCompatibilitySummary;
   modCreatorVersion?: string;
   contentSchemaVersion?: number;
@@ -672,7 +674,7 @@ export interface WoamodPackageDiagnostics {
   minGameVersion?: string;
   maxGameVersion?: string;
   modCreatorVersion?: string;
-  modApiVersion?: string;
+  modApiVersion?: number;
   gameVersionSource?: string;
   contentCounts: WoamodPackageContentCounts;
   assetCounts: WoamodPackageAssetCounts;

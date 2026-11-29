@@ -96,10 +96,35 @@ function resolveRuntimeMinSupportedGameVersion(): string {
   return fromConfig;
 }
 
+function resolveRuntimeModApiConfig(): {
+  modApiVersion: number;
+  maximumSupportedModApiVersion: number;
+} {
+  const rawApi = versionMeta.gameCompatibility.modApiVersion;
+  const rawMax =
+    (versionMeta.gameCompatibility as { maximumSupportedModApiVersion?: unknown })
+      .maximumSupportedModApiVersion ?? rawApi;
+  if (typeof rawApi !== 'number' || !Number.isInteger(rawApi) || rawApi < 0) {
+    throw new Error(
+      `Invalid gameCompatibility.modApiVersion in version.json: "${String(rawApi)}". Expected non-negative integer.`
+    );
+  }
+  if (typeof rawMax !== 'number' || !Number.isInteger(rawMax) || rawMax < rawApi) {
+    throw new Error(
+      `Invalid gameCompatibility.maximumSupportedModApiVersion in version.json: "${String(rawMax)}".`
+    );
+  }
+  return {
+    modApiVersion: rawApi,
+    maximumSupportedModApiVersion: rawMax,
+  };
+}
+
 export interface GameCompatibilityConfig {
   readonly currentGameVersion: string;
   readonly minSupportedGameVersion: string;
-  readonly modApiVersion: string;
+  readonly modApiVersion: number;
+  readonly maximumSupportedModApiVersion: number;
   readonly contentSchemaVersion: number;
   readonly supportedContentSchemaVersions: readonly number[];
   readonly packageFormatVersion: number;
@@ -112,7 +137,8 @@ export interface BuildMetadataSummary {
   readonly currentGameVersion: string;
   readonly minSupportedGameVersion: string;
   readonly modCreatorVersion: string;
-  readonly modApiVersion: string;
+  readonly modApiVersion: number;
+  readonly maximumSupportedModApiVersion: number;
   readonly contentSchemaVersion: number;
   readonly packageFormatVersion: number;
   readonly gameVersionSource: string;
@@ -121,6 +147,7 @@ export interface BuildMetadataSummary {
 
 const resolvedGame = resolveRuntimeCurrentGameVersion();
 const resolvedMin = resolveRuntimeMinSupportedGameVersion();
+const resolvedModApi = resolveRuntimeModApiConfig();
 const resolvedBuiltAt =
   readInjectedViteEnv('VITE_WOA_BUILD_TIMESTAMP') ??
   readNodeProcessEnv('WOA_BUILD_TIMESTAMP');
@@ -128,7 +155,8 @@ const resolvedBuiltAt =
 export const GAME_COMPATIBILITY_CONFIG: GameCompatibilityConfig = {
   currentGameVersion: resolvedGame.version,
   minSupportedGameVersion: resolvedMin,
-  modApiVersion: versionMeta.gameCompatibility.modApiVersion ?? '1.0.0',
+  modApiVersion: resolvedModApi.modApiVersion,
+  maximumSupportedModApiVersion: resolvedModApi.maximumSupportedModApiVersion,
   contentSchemaVersion: Number(versionMeta.gameCompatibility.contentSchemaVersion ?? 2),
   supportedContentSchemaVersions:
     versionMeta.gameCompatibility.supportedContentSchemaVersions ?? [1, 2],
@@ -145,6 +173,7 @@ export function getBuildMetadata(): BuildMetadataSummary {
     minSupportedGameVersion: GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion,
     modCreatorVersion: APP_VERSION,
     modApiVersion: GAME_COMPATIBILITY_CONFIG.modApiVersion,
+    maximumSupportedModApiVersion: GAME_COMPATIBILITY_CONFIG.maximumSupportedModApiVersion,
     contentSchemaVersion: GAME_COMPATIBILITY_CONFIG.contentSchemaVersion,
     packageFormatVersion: GAME_COMPATIBILITY_CONFIG.packageFormatVersion,
     gameVersionSource: GAME_COMPATIBILITY_CONFIG.gameVersionSource,

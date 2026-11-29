@@ -15,6 +15,7 @@ import {
   isSupportedContentSchemaVersion,
   normalizeCanonicalContentType,
   parseGameVersion,
+  parseModApiVersion,
   parseSchemaVersionNumber,
   parseSupportedGameVersionInput,
   resolveModGameVersionRange,
@@ -220,7 +221,14 @@ export function createModProject(input: CreateModInput): ModProject {
     input.minGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
   const resolvedMaxGameVersion =
     input.maxGameVersion?.trim() || DEFAULT_GAME_VERSION;
-  const resolvedMinModApiVersion = input.minModApiVersion?.trim();
+  const parsedMinModApi =
+    input.minModApiVersion !== undefined
+      ? parseModApiVersion(input.minModApiVersion)
+      : null;
+  const resolvedMinModApiVersion =
+    parsedMinModApi?.status === 'valid' && parsedMinModApi.version !== undefined
+      ? parsedMinModApi.version
+      : undefined;
   const resolvedCapabilities = input.requiredCapabilities
     ?.map((c) => c.trim())
     .filter(Boolean);
@@ -243,7 +251,9 @@ export function createModProject(input: CreateModInput): ModProject {
     minGameVersion: resolvedMinGameVersion,
     maxGameVersion: resolvedMaxGameVersion,
     modApiVersion: WOA_MOD_API_VERSION,
-    ...(resolvedMinModApiVersion ? { minModApiVersion: resolvedMinModApiVersion } : {}),
+    ...(resolvedMinModApiVersion !== undefined
+      ? { minModApiVersion: resolvedMinModApiVersion }
+      : {}),
     ...(resolvedCapabilities && resolvedCapabilities.length > 0
       ? { requiredCapabilities: Array.from(new Set(resolvedCapabilities)) }
       : {}),

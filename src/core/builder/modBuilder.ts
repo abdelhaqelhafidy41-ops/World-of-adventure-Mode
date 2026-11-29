@@ -9,8 +9,10 @@ import {
   getSemanticContentTypeForFilePath,
   isDisallowedGenericDataCategory,
   isPackageMetadataFilePath,
+  MAX_SUPPORTED_MOD_API_VERSION,
   MIN_SUPPORTED_GAME_VERSION,
   normalizeCanonicalContentType,
+  normalizeModManifest,
   RUNTIME_CAPABILITY_MANIFEST,
   WOA_COMPATIBLE_PACKAGE_FORMATS,
   WOA_MOD_API_SCHEMA,
@@ -20,6 +22,7 @@ import {
   compareGameVersions,
   enumeratePatchVersionsInRange,
   isSupportedContentSchemaVersion,
+  parseModApiVersion,
   parseSchemaVersionNumber,
   parseSupportedGameVersionInput,
   resolveModGameVersionRange,
@@ -1013,6 +1016,35 @@ function buildRuntimeModJson(
     );
   }
 
+  const normalizedExportApi = normalizeModManifest(
+    {
+      ...(manifest as unknown as Record<string, unknown>),
+      modApiVersion: compatibility.modApiVersion,
+      ...(compatibility.minModApiVersion !== undefined
+        ? { minModApiVersion: compatibility.minModApiVersion }
+        : {}),
+    },
+    {
+      mode: 'export',
+      maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+      requireExplicitModApiVersion: true,
+    }
+  );
+  if (
+    !normalizedExportApi.modApi.compatible ||
+    normalizedExportApi.modApi.resolvedVersion === undefined ||
+    !Number.isInteger(normalizedExportApi.modApi.resolvedVersion) ||
+    normalizedExportApi.modApi.resolvedVersion < 0
+  ) {
+    throw new Error(
+      normalizedExportApi.modApi.errorMessage ||
+        t('validator.invalidOrMissingModApiProblem')
+    );
+  }
+  const resolvedExportModApi = normalizedExportApi.modApi.resolvedVersion;
+  const resolvedExportMinModApi =
+    normalizedExportApi.minModApi?.resolvedVersion ?? resolvedExportModApi;
+
   return JSON.stringify(
     {
       ...(safeExt ?? {}),
@@ -1021,8 +1053,8 @@ function buildRuntimeModJson(
       packageFormatVersion: compatibility.packageFormatVersion,
       compatiblePackageFormats: compatibility.compatiblePackageFormats,
       modApiSchema: WOA_MOD_API_SCHEMA,
-      modApiVersion: compatibility.modApiVersion,
-      minModApiVersion: compatibility.minModApiVersion ?? compatibility.modApiVersion,
+      modApiVersion: resolvedExportModApi,
+      minModApiVersion: resolvedExportMinModApi,
       modCreatorVersion: APP_VERSION,
       gameVersion: CURRENT_GAME_VERSION,
       currentGameVersion: CURRENT_GAME_VERSION,
@@ -1109,17 +1141,78 @@ async function runBuildPipeline(
   const pipelineSteps: BuildPipelineStep[] = [];
   const prunedFiles: PrunedBuildFile[] = [];
 
+  // Pre-validation legacy repair: upgrade legacy v1 missing or legacy "1.0.0" SemVer modApiVersion to integer 1,
+  // while leaving genuinely invalid (-1, NaN, float, string) or unsupported (>=2) values intact for validator rejection.
+  let workingProject = project;
+  const preNorm = normalizeModManifest(project.manifest as unknown as Record<string, unknown>, {
+    mode: 'import',
+    maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+  });
+  if (
+    preNorm.modApi.resolution === 'legacy_semver_upgraded' ||
+    preNorm.modApi.resolution === 'legacy_missing_default' ||
+    preNorm.minModApi?.resolution === 'legacy_semver_upgraded'
+  ) {
+    const repairedManifest: ModManifest = {
+      ...project.manifest,
+      ...(preNorm.modApi.resolvedVersion !== undefined
+        ? { modApiVersion: preNorm.modApi.resolvedVersion }
+        : {}),
+      ...(preNorm.minModApi?.resolvedVersion !== undefined
+        ? { minModApiVersion: preNorm.minModApi.resolvedVersion }
+        : {}),
+    };
+    const repairedFiles = project.files.map((f) => {
+      if ((f.path === 'mod.manifest.json' || f.path === 'mod.json') && f.content?.trim()) {
+        try {
+          const parsedNode = JSON.parse(f.content) as Record<string, unknown>;
+          const nodePre = normalizeModManifest(parsedNode, {
+            mode: 'import',
+            maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+          });
+          if (
+            nodePre.modApi.resolution === 'legacy_semver_upgraded' ||
+            nodePre.modApi.resolution === 'legacy_missing_default'
+          ) {
+            return {
+              ...f,
+              content: JSON.stringify(
+                {
+                  ...parsedNode,
+                  modApiVersion: nodePre.modApi.resolvedVersion,
+                  ...(nodePre.minModApi?.resolvedVersion !== undefined
+                    ? { minModApiVersion: nodePre.minModApi.resolvedVersion }
+                    : {}),
+                },
+                null,
+                2
+              ),
+            };
+          }
+        } catch {
+          // Leave malformed JSON for validator to catch
+        }
+      }
+      return f;
+    });
+    workingProject = {
+      ...project,
+      manifest: repairedManifest,
+      files: repairedFiles,
+    };
+  }
+
   // Step 1: Validate the project
   const validationReport = await validateModProject(
-    project,
+    workingProject,
     allProjects,
     targetPlatform
   );
   const warnings = validationReport.issues.filter((i) => i.severity === 'warning');
-  const dependencies = project.manifest.dependencies ?? [];
-  const contents = resolveProjectContents(project);
+  const dependencies = workingProject.manifest.dependencies ?? [];
+  const contents = resolveProjectContents(workingProject);
   const compatibility = buildModCompatibilityInfo(
-    project.manifest,
+    workingProject.manifest,
     targetPlatform,
     contents
   );
@@ -2821,7 +2914,7 @@ async function diagnoseWoamodPackageInternal(
   let diagMinGameVersion: string | undefined;
   let diagMaxGameVersion: string | undefined;
   let diagModCreatorVersion: string | undefined;
-  let diagModApiVersion: string | undefined;
+  let diagModApiVersion: number | undefined;
   let diagGameVersionSource: string | undefined;
   const manifestFile = zip.file('mod.json') ?? zip.file('mod.manifest.json');
   if (manifestFile) {
@@ -2840,9 +2933,11 @@ async function diagnoseWoamodPackageInternal(
       if (typeof m.modCreatorVersion === 'string' && m.modCreatorVersion.trim()) {
         diagModCreatorVersion = m.modCreatorVersion.trim();
       }
-      if (typeof m.modApiVersion === 'string' && m.modApiVersion.trim()) {
-        diagModApiVersion = m.modApiVersion.trim();
-      }
+      const diagNorm = normalizeModManifest(m, {
+        mode: 'runtime',
+        maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+      });
+      diagModApiVersion = diagNorm.modApi.resolvedVersion;
       if (
         m.buildMetadata &&
         typeof m.buildMetadata === 'object' &&
@@ -2862,13 +2957,14 @@ async function diagnoseWoamodPackageInternal(
       if (capList.length > 0) {
         const capEval = evaluateModCompatibility({
           manifest: {
+            ...m,
             supportedGameVersion: typeof m.supportedGameVersion === 'string' ? m.supportedGameVersion : CURRENT_GAME_VERSION,
             minGameVersion: typeof m.minGameVersion === 'string' ? m.minGameVersion : undefined,
             maxGameVersion: typeof m.maxGameVersion === 'string' ? m.maxGameVersion : undefined,
             minimumGameVersion: typeof m.minimumGameVersion === 'string' ? m.minimumGameVersion : undefined,
             maximumGameVersion: typeof m.maximumGameVersion === 'string' ? m.maximumGameVersion : undefined,
-            modApiVersion: typeof m.modApiVersion === 'string' ? m.modApiVersion : undefined,
-            minModApiVersion: typeof m.minModApiVersion === 'string' ? m.minModApiVersion : undefined,
+            modApiVersion: m.modApiVersion as number | undefined,
+            minModApiVersion: m.minModApiVersion as number | undefined,
             requiredCapabilities: capList,
           },
           schemaVersion,
@@ -2909,20 +3005,26 @@ async function diagnoseWoamodPackageInternal(
       diagMaxGameVersion = rawMaxVer;
       if (!rawTargetVer) {
         pkgErrors.push('mod.json is missing supportedGameVersion.');
+        if (!diagNorm.modApi.compatible && diagNorm.modApi.errorMessage) {
+          pkgErrors.push(diagNorm.modApi.errorMessage);
+        } else if (diagNorm.minModApi && !diagNorm.minModApi.compatible && diagNorm.minModApi.errorMessage) {
+          pkgErrors.push(diagNorm.minModApi.errorMessage);
+        }
       } else {
         const compatCheck = evaluateModCompatibility({
           manifest: {
+            ...m,
             supportedGameVersion: rawTargetVer,
             minGameVersion: rawMinVer,
             minimumGameVersion: rawMinVer,
             maxGameVersion: rawMaxVer,
             maximumGameVersion: rawMaxVer,
-            modApiVersion: typeof m.modApiVersion === 'string' ? m.modApiVersion : undefined,
-            minModApiVersion: typeof m.minModApiVersion === 'string' ? m.minModApiVersion : undefined,
+            modApiVersion: m.modApiVersion as number | undefined,
+            minModApiVersion: m.minModApiVersion as number | undefined,
           },
           schemaVersion,
         });
-        if (!compatCheck.gameVersionCompatible) {
+        if (!compatCheck.gameVersionCompatible || !compatCheck.modApiCompatible) {
           pkgErrors.push(...compatCheck.reasons);
         }
         if (rawMaxVer) {
@@ -3721,6 +3823,10 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         parsed.translations?.description ?? localized?.description
       );
       const parsedVer = parseSupportedGameVersionInput(parsed.supportedGameVersion);
+      const jsonManifestNorm = normalizeModManifest(parsed as Record<string, unknown>, {
+        mode: 'import',
+        maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+      });
       const importedProj = createModProject({
         modId: safeModId,
         name: mergedName.value,
@@ -3736,12 +3842,23 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         ...(parsed.maxGameVersion || parsedVer.maxGameVersion
           ? { maxGameVersion: parsed.maxGameVersion || parsedVer.maxGameVersion }
           : {}),
-        ...(parsed.minModApiVersion ? { minModApiVersion: parsed.minModApiVersion } : {}),
+        ...(jsonManifestNorm.minModApi?.resolvedVersion !== undefined
+          ? { minModApiVersion: jsonManifestNorm.minModApi.resolvedVersion }
+          : {}),
         ...(parsed.requiredCapabilities?.length
           ? { requiredCapabilities: parsed.requiredCapabilities }
           : {}),
         categories: parsed.categories?.length ? parsed.categories : ['Items'],
       });
+      if (jsonManifestNorm.modApi.resolvedVersion !== undefined) {
+        importedProj.manifest.modApiVersion = jsonManifestNorm.modApi.resolvedVersion;
+      } else if ('modApiVersion' in parsed && parsed.modApiVersion !== undefined) {
+        importedProj.manifest.modApiVersion = (
+          parsed as unknown as Record<string, unknown>
+        ).modApiVersion as number;
+      } else {
+        delete (importedProj.manifest as Partial<ModManifest>).modApiVersion;
+      }
       if (!parsed.maxGameVersion && !parsedVer.maxGameVersion) {
         delete importedProj.manifest.maxGameVersion;
       }
@@ -3866,10 +3983,16 @@ export async function importModFromFile(file: File): Promise<ModProject> {
       ? rawManifest.maxGameVersion.trim()
       : undefined) ??
     parsedGameVerObj.maxGameVersion;
+  const importedNorm = normalizeModManifest(rawManifest as unknown as Record<string, unknown>, {
+    mode: 'import',
+    maxSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
+  });
   const importedMinModApiVersion =
-    typeof rawManifest.minModApiVersion === 'string' && rawManifest.minModApiVersion.trim()
-      ? rawManifest.minModApiVersion.trim()
-      : undefined;
+    importedNorm.minModApi?.resolvedVersion !== undefined
+      ? importedNorm.minModApi.resolvedVersion
+      : 'minModApiVersion' in rawManifest && rawManifest.minModApiVersion !== undefined
+        ? (rawManifest.minModApiVersion as unknown as number)
+        : undefined;
   const importedRequiredCapabilities = Array.isArray(rawManifest.requiredCapabilities)
     ? rawManifest.requiredCapabilities
         .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
@@ -3962,6 +4085,13 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     manifestExt[k] = stripPrototypePollution(v);
   }
 
+  const resolvedImportedModApiVersion =
+    importedNorm.modApi.resolvedVersion !== undefined
+      ? importedNorm.modApi.resolvedVersion
+      : 'modApiVersion' in rawManifest && rawManifest.modApiVersion !== undefined
+        ? (rawManifest.modApiVersion as unknown as number)
+        : undefined;
+
   const manifest: ModManifest = {
     modId: safeModId,
     name: mergedName.value,
@@ -3972,8 +4102,12 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     supportedGameVersion: importedGameVersion,
     minGameVersion: importedMinGameVersion,
     ...(importedMaxGameVersion ? { maxGameVersion: importedMaxGameVersion } : {}),
-    modApiVersion: rawManifest.modApiVersion || WOA_MOD_API_VERSION,
-    ...(importedMinModApiVersion ? { minModApiVersion: importedMinModApiVersion } : {}),
+    ...(resolvedImportedModApiVersion !== undefined
+      ? { modApiVersion: resolvedImportedModApiVersion }
+      : {}),
+    ...(importedMinModApiVersion !== undefined
+      ? { minModApiVersion: importedMinModApiVersion }
+      : {}),
     ...(importedRequiredCapabilities && importedRequiredCapabilities.length > 0
       ? { requiredCapabilities: importedRequiredCapabilities }
       : {}),
@@ -3998,7 +4132,7 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     changelog: rawManifest.changelog ?? [],
     createdAt: rawManifest.createdAt || new Date().toISOString(),
     updatedAt: rawManifest.updatedAt || new Date().toISOString(),
-  };
+  } as ModManifest;
 
   // Load authoritative data/assets.json metadata when present (graceful fallback for legacy v1/v2)
   const assetMetaByPath = new Map<string, WoamodAssetManifestEntry>();
@@ -4299,7 +4433,27 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     });
   }
 
-  // Ensure workspace mod.manifest.json exists when importing a runtime .woamod containing mod.json
+  // Ensure workspace mod.manifest.json exists when importing a runtime .woamod containing mod.json,
+  // and keep upgraded legacy manifest files in sync with normalized integer modApiVersion.
+  if (
+    importedNorm.modApi.resolution === 'legacy_semver_upgraded' ||
+    importedNorm.modApi.resolution === 'legacy_missing_default'
+  ) {
+    for (const fileNode of files) {
+      if ((fileNode.path === 'mod.manifest.json' || fileNode.path === 'mod.json') && fileNode.content) {
+        try {
+          const parsedNode = JSON.parse(fileNode.content) as Record<string, unknown>;
+          parsedNode.modApiVersion = manifest.modApiVersion;
+          if (manifest.minModApiVersion !== undefined) {
+            parsedNode.minModApiVersion = manifest.minModApiVersion;
+          }
+          fileNode.content = JSON.stringify(parsedNode, null, 2);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
   if (!files.some((f) => f.path === 'mod.manifest.json')) {
     files.push({
       id: 'file_manifest',

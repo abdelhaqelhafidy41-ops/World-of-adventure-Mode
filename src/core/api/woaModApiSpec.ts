@@ -395,7 +395,10 @@ export const MIN_SUPPORTED_GAME_VERSION: string =
 export const DEFAULT_GAME_VERSION: string = CURRENT_GAME_VERSION;
 
 export const WOA_MOD_API_SCHEMA = 'woa.mod-api.v1';
-export const WOA_MOD_API_VERSION: string = GAME_COMPATIBILITY_CONFIG.modApiVersion;
+export const WOA_MOD_API_VERSION: number = GAME_COMPATIBILITY_CONFIG.modApiVersion;
+export const MAX_SUPPORTED_MOD_API_VERSION: number =
+  GAME_COMPATIBILITY_CONFIG.maximumSupportedModApiVersion;
+export const MIN_SUPPORTED_MOD_API_VERSION = 0;
 export const WOA_PACKAGE_FORMAT_VERSION: number = GAME_COMPATIBILITY_CONFIG.packageFormatVersion;
 export const WOA_COMPATIBLE_PACKAGE_FORMATS =
   GAME_COMPATIBILITY_CONFIG.compatiblePackageFormats;
@@ -620,7 +623,7 @@ export interface ModApiCapabilitySpec {
   id: string;
   supportedByRuntime: boolean;
   minGameVersion: string;
-  minModApiVersion: string;
+  minModApiVersion: number;
   description: string;
 }
 
@@ -635,70 +638,70 @@ export const WOA_MOD_API_CAPABILITIES: readonly ModApiCapabilitySpec[] = [
     id: 'assets.woa3d',
     supportedByRuntime: true,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Declarative .woa3d and GLB/OBJ 3D model, texture, and PBR material assets.',
   },
   {
     id: 'localization.multi',
     supportedByRuntime: true,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Multi-locale localization tables (English LTR & Arabic RTL).',
   },
   {
     id: 'content.core',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token (legacy/non-runtime gate).',
   },
   {
     id: 'content.schema.v2',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token (schemaVersion belongs in manifest metadata).',
   },
   {
     id: 'world.spawning',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token (world spawning is standard core data).',
   },
   {
     id: 'events.engine',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token (events are standard data/events.json).',
   },
   {
     id: 'audio.spatial',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token (audio cues use standard audio config).',
   },
   {
     id: 'prefabs.v1',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token.',
   },
   {
     id: 'visual.logic_graphs',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token.',
   },
   {
     id: 'world.procedural',
     supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
+    minModApiVersion: 1,
     description: 'Unsupported internal capability token.',
   },
 ] as const;
@@ -727,41 +730,415 @@ export function deriveRequiredModCapabilities(
   return Array.from(caps);
 }
 
+export type ModApiVersionStatus = 'valid' | 'missing' | 'invalid';
+
+export type ModApiInvalidReason =
+  | 'missing'
+  | 'negative'
+  | 'non_integer'
+  | 'nan'
+  | 'malformed'
+  | 'non_primitive';
+
+export interface ParsedModApiVersionResult {
+  status: ModApiVersionStatus;
+  version?: number;
+  reason?: ModApiInvalidReason;
+  isLegacySemver1?: boolean;
+}
+
+export function parseModApiVersion(raw: unknown): ParsedModApiVersionResult {
+  if (raw === undefined) {
+    return { status: 'missing', reason: 'missing' };
+  }
+  if (raw === null || typeof raw === 'boolean' || typeof raw === 'object') {
+    return { status: 'invalid', reason: 'non_primitive' };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      return { status: 'invalid', reason: 'nan' };
+    }
+    if (!Number.isInteger(raw)) {
+      return { status: 'invalid', reason: 'non_integer' };
+    }
+    if (raw < 0) {
+      return { status: 'invalid', reason: 'negative' };
+    }
+    return { status: 'valid', version: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { status: 'invalid', reason: 'malformed' };
+    }
+    if (/^v?-\d+/i.test(trimmed)) {
+      return { status: 'invalid', reason: 'negative' };
+    }
+    if (/^nan$/i.test(trimmed) || /^[-+]?infinity$/i.test(trimmed)) {
+      return { status: 'invalid', reason: 'nan' };
+    }
+    const intMatch = /^v?(0|[1-9]\d*)$/i.exec(trimmed);
+    if (intMatch) {
+      return { status: 'valid', version: Number(intMatch[1]) };
+    }
+    if (/^1\.0(?:\.0)?$/.test(trimmed)) {
+      return { status: 'invalid', reason: 'non_integer', isLegacySemver1: true };
+    }
+    if (/^[+-]?\d+(?:\.\d+)+$/.test(trimmed)) {
+      return { status: 'invalid', reason: 'non_integer' };
+    }
+    return { status: 'invalid', reason: 'malformed' };
+  }
+  return { status: 'invalid', reason: 'malformed' };
+}
+
+export function isLegacyModManifestRecord(raw: Record<string, unknown>): boolean {
+  const schemaVer = parseSchemaVersionNumber(raw.schemaVersion);
+  const pkgVer = parseSchemaVersionNumber(raw.packageFormatVersion);
+  if (schemaVer !== null && schemaVer >= 2) {
+    // Previously exported Mod Creator v2 manifests used modApiSchema: 'woa.mod-api.v1' with '1.0.0'
+    return (
+      raw.modApiSchema === 'woa.mod-api.v1' &&
+      typeof raw.modApiVersion === 'string' &&
+      /^1\.0(?:\.0)?$/.test(raw.modApiVersion.trim())
+    );
+  }
+  if (pkgVer !== null && pkgVer >= 2) {
+    return (
+      raw.modApiSchema === 'woa.mod-api.v1' &&
+      typeof raw.modApiVersion === 'string' &&
+      /^1\.0(?:\.0)?$/.test(raw.modApiVersion.trim())
+    );
+  }
+  return (
+    raw.$schema === 'woa.mod.v1' ||
+    raw.modApiSchema === 'woa.mod-api.v1' ||
+    schemaVer === 1 ||
+    pkgVer === 1 ||
+    (schemaVer === null && pkgVer === null)
+  );
+}
+
+export type ModApiResolutionState =
+  | 'valid'
+  | 'legacy_missing_default'
+  | 'legacy_semver_upgraded'
+  | 'missing'
+  | 'invalid';
+
+export interface NormalizedModApiEvaluation {
+  rawValue: unknown;
+  status: ModApiVersionStatus;
+  resolution: ModApiResolutionState;
+  resolvedVersion?: number;
+  reason?: ModApiInvalidReason;
+  isLegacyFormat: boolean;
+  maxSupportedVersion: number;
+  compatible: boolean;
+  errorCode?: 'MISSING_MOD_API_VERSION' | 'INVALID_MOD_API_VERSION' | 'INCOMPATIBLE_MOD_API_VERSION';
+  errorMessage?: string;
+}
+
+export interface NormalizedModManifestResult {
+  manifest: ModManifest;
+  modApi: NormalizedModApiEvaluation;
+  minModApi?: NormalizedModApiEvaluation;
+  effectiveRequiredModApiVersion?: number;
+  effectiveMinGameVersion: string;
+  effectiveTargetGameVersion: string;
+  effectiveMaxGameVersion?: string;
+  detectedSchemaVersion?: number;
+}
+
+function evaluateSingleModApiField(
+  rawValue: unknown,
+  isLegacyFormat: boolean,
+  options: {
+    mode: 'import' | 'validate' | 'runtime' | 'export';
+    maxSupportedModApiVersion: number;
+    allowLegacyMissingDefault: boolean;
+  }
+): NormalizedModApiEvaluation {
+  const maxApi = options.maxSupportedModApiVersion;
+  const parsed = parseModApiVersion(rawValue);
+
+  if (parsed.status === 'valid' && parsed.version !== undefined) {
+    if (parsed.version > maxApi) {
+      return {
+        rawValue,
+        status: 'valid',
+        resolution: 'valid',
+        resolvedVersion: parsed.version,
+        isLegacyFormat,
+        maxSupportedVersion: maxApi,
+        compatible: false,
+        errorCode: 'INCOMPATIBLE_MOD_API_VERSION',
+        errorMessage: t('validator.incompatibleModApiProblem', {
+          requiredApi: String(parsed.version),
+          currentApi: String(maxApi),
+        }),
+      };
+    }
+    return {
+      rawValue,
+      status: 'valid',
+      resolution: 'valid',
+      resolvedVersion: parsed.version,
+      isLegacyFormat,
+      maxSupportedVersion: maxApi,
+      compatible: true,
+    };
+  }
+
+  if (parsed.status === 'missing') {
+    if (options.allowLegacyMissingDefault && isLegacyFormat) {
+      const legacyDefault = WOA_MOD_API_VERSION;
+      const compatible = legacyDefault >= 0 && legacyDefault <= maxApi;
+      return {
+        rawValue,
+        status: 'missing',
+        resolution: 'legacy_missing_default',
+        resolvedVersion: legacyDefault,
+        reason: 'missing',
+        isLegacyFormat: true,
+        maxSupportedVersion: maxApi,
+        compatible,
+        ...(compatible
+          ? {}
+          : {
+              errorCode: 'INCOMPATIBLE_MOD_API_VERSION' as const,
+              errorMessage: t('validator.incompatibleModApiProblem', {
+                requiredApi: String(legacyDefault),
+                currentApi: String(maxApi),
+              }),
+            }),
+      };
+    }
+    return {
+      rawValue,
+      status: 'missing',
+      resolution: 'missing',
+      reason: 'missing',
+      isLegacyFormat,
+      maxSupportedVersion: maxApi,
+      compatible: false,
+      errorCode: 'MISSING_MOD_API_VERSION',
+      errorMessage: t('validator.invalidOrMissingModApiProblem'),
+    };
+  }
+
+  if (
+    parsed.isLegacySemver1 &&
+    isLegacyFormat &&
+    (options.mode === 'import' || options.mode === 'export')
+  ) {
+    const upgraded = WOA_MOD_API_VERSION;
+    const compatible = upgraded >= 0 && upgraded <= maxApi;
+    return {
+      rawValue,
+      status: 'valid',
+      resolution: 'legacy_semver_upgraded',
+      resolvedVersion: upgraded,
+      isLegacyFormat: true,
+      maxSupportedVersion: maxApi,
+      compatible,
+    };
+  }
+
+  return {
+    rawValue,
+    status: 'invalid',
+    resolution: 'invalid',
+    reason: parsed.reason ?? 'malformed',
+    isLegacyFormat,
+    maxSupportedVersion: maxApi,
+    compatible: false,
+    errorCode: 'INVALID_MOD_API_VERSION',
+    errorMessage: t('validator.invalidOrMissingModApiProblem'),
+  };
+}
+
+/**
+ * Single authoritative manifest normalization helper shared across import, validation,
+ * export, and runtime compatibility checks. Never turns missing/invalid values into "-1"
+ * and preserves original game version fields & extension metadata.
+ */
+export function normalizeModManifest(
+  rawInput: Record<string, unknown> | Partial<ModManifest>,
+  options?: {
+    mode?: 'import' | 'validate' | 'runtime' | 'export';
+    maxSupportedModApiVersion?: number;
+    requireExplicitModApiVersion?: boolean;
+  }
+): NormalizedModManifestResult {
+  const mode = options?.mode ?? 'validate';
+  const maxApi =
+    options?.maxSupportedModApiVersion !== undefined &&
+    Number.isInteger(options.maxSupportedModApiVersion) &&
+    options.maxSupportedModApiVersion >= 0
+      ? options.maxSupportedModApiVersion
+      : MAX_SUPPORTED_MOD_API_VERSION;
+
+  const rawRecord = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<string, unknown>;
+  const isLegacyFormat = isLegacyModManifestRecord(rawRecord);
+
+  const rawModApi = rawRecord.modApiVersion;
+  const rawMinModApi = rawRecord.minModApiVersion;
+
+  const modApiEval = evaluateSingleModApiField(rawModApi, isLegacyFormat, {
+    mode,
+    maxSupportedModApiVersion: maxApi,
+    allowLegacyMissingDefault: !options?.requireExplicitModApiVersion,
+  });
+
+  const minModApiEval =
+    rawMinModApi !== undefined
+      ? evaluateSingleModApiField(rawMinModApi, isLegacyFormat, {
+          mode,
+          maxSupportedModApiVersion: maxApi,
+          allowLegacyMissingDefault: false,
+        })
+      : undefined;
+
+  const parsedGameVerObj = parseSupportedGameVersionInput(rawRecord.supportedGameVersion);
+  const effectiveTargetGameVersion =
+    parsedGameVerObj.supportedGameVersion ||
+    (typeof rawRecord.targetGameVersion === 'string' ? rawRecord.targetGameVersion.trim() : '') ||
+    '';
+  const effectiveMinGameVersion =
+    (typeof rawRecord.minimumGameVersion === 'string' && rawRecord.minimumGameVersion.trim()) ||
+    (typeof rawRecord.minGameVersion === 'string' && rawRecord.minGameVersion.trim()) ||
+    parsedGameVerObj.minGameVersion ||
+    MIN_SUPPORTED_GAME_VERSION;
+  const effectiveMaxGameVersion =
+    (typeof rawRecord.maximumGameVersion === 'string' && rawRecord.maximumGameVersion.trim()
+      ? rawRecord.maximumGameVersion.trim()
+      : undefined) ??
+    (typeof rawRecord.maxGameVersion === 'string' && rawRecord.maxGameVersion.trim()
+      ? rawRecord.maxGameVersion.trim()
+      : undefined) ??
+    parsedGameVerObj.maxGameVersion;
+
+  const detectedSchemaVersion =
+    parseSchemaVersionNumber(rawRecord.schemaVersion) ??
+    parseSchemaVersionNumber(rawRecord.packageFormatVersion) ??
+    undefined;
+
+  const normalizedManifest: ModManifest = {
+    ...(rawRecord as unknown as ModManifest),
+    supportedGameVersion: effectiveTargetGameVersion,
+    ...(effectiveMinGameVersion ? { minGameVersion: effectiveMinGameVersion } : {}),
+    ...(effectiveMaxGameVersion ? { maxGameVersion: effectiveMaxGameVersion } : {}),
+  };
+
+  if (modApiEval.resolvedVersion !== undefined) {
+    normalizedManifest.modApiVersion = modApiEval.resolvedVersion;
+  } else if (rawModApi === undefined) {
+    delete (normalizedManifest as Partial<ModManifest>).modApiVersion;
+  }
+
+  if (minModApiEval) {
+    if (minModApiEval.resolvedVersion !== undefined) {
+      normalizedManifest.minModApiVersion = minModApiEval.resolvedVersion;
+    }
+  } else {
+    delete (normalizedManifest as Partial<ModManifest>).minModApiVersion;
+  }
+
+  const effectiveRequiredModApiVersion =
+    modApiEval.resolvedVersion !== undefined && minModApiEval?.resolvedVersion !== undefined
+      ? Math.max(modApiEval.resolvedVersion, minModApiEval.resolvedVersion)
+      : minModApiEval?.resolvedVersion ?? modApiEval.resolvedVersion;
+
+  return {
+    manifest: normalizedManifest,
+    modApi: modApiEval,
+    ...(minModApiEval ? { minModApi: minModApiEval } : {}),
+    ...(effectiveRequiredModApiVersion !== undefined ? { effectiveRequiredModApiVersion } : {}),
+    effectiveMinGameVersion,
+    effectiveTargetGameVersion,
+    ...(effectiveMaxGameVersion ? { effectiveMaxGameVersion } : {}),
+    ...(detectedSchemaVersion !== undefined ? { detectedSchemaVersion } : {}),
+  };
+}
+
 export function evaluateModCompatibility(
   input: {
-    manifest: Pick<
-      ModManifest,
-      | 'supportedGameVersion'
-      | 'minGameVersion'
-      | 'maxGameVersion'
-      | 'minimumGameVersion'
-      | 'maximumGameVersion'
-      | 'modApiVersion'
-      | 'minModApiVersion'
-      | 'requiredCapabilities'
-      | 'packageFormatVersion'
-    >;
+    manifest:
+      | (Pick<
+          ModManifest,
+          | 'supportedGameVersion'
+          | 'targetGameVersion'
+          | 'minGameVersion'
+          | 'maxGameVersion'
+          | 'minimumGameVersion'
+          | 'maximumGameVersion'
+          | 'schemaVersion'
+          | 'packageFormatVersion'
+          | 'modApiVersion'
+          | 'minModApiVersion'
+          | 'requiredCapabilities'
+        > & {
+          $schema?: unknown;
+          modApiSchema?: unknown;
+        })
+      | (Record<string, unknown> & {
+          supportedGameVersion?: unknown;
+          targetGameVersion?: string;
+          minGameVersion?: string;
+          maxGameVersion?: string;
+          minimumGameVersion?: string;
+          maximumGameVersion?: string;
+          schemaVersion?: unknown;
+          packageFormatVersion?: number;
+          modApiVersion?: unknown;
+          minModApiVersion?: unknown;
+          requiredCapabilities?: string[];
+        });
     contents?: Partial<ModContentDatabase>;
     schemaVersion?: number;
   },
   hostContext?: {
     currentGameVersion?: string;
     minSupportedGameVersion?: string;
-    modApiVersion?: string;
+    modApiVersion?: number;
+    maximumSupportedModApiVersion?: number;
     supportedCapabilities?: readonly ModApiCapabilitySpec[];
     enforceStrictMaxGameVersion?: boolean;
+    requireExplicitModApiVersion?: boolean;
   }
 ): ModCapabilityCompatibilitySummary {
   const hostCurrent = hostContext?.currentGameVersion?.trim() || CURRENT_GAME_VERSION;
   const hostMin = hostContext?.minSupportedGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
-  const hostApiVer = hostContext?.modApiVersion?.trim() || WOA_MOD_API_VERSION;
+  const hostApiMax =
+    hostContext?.maximumSupportedModApiVersion !== undefined &&
+    Number.isInteger(hostContext.maximumSupportedModApiVersion) &&
+    hostContext.maximumSupportedModApiVersion >= 0
+      ? hostContext.maximumSupportedModApiVersion
+      : hostContext?.modApiVersion !== undefined &&
+          Number.isInteger(hostContext.modApiVersion) &&
+          hostContext.modApiVersion >= 0
+        ? hostContext.modApiVersion
+        : MAX_SUPPORTED_MOD_API_VERSION;
   const hostCaps = hostContext?.supportedCapabilities
     ? new Map(hostContext.supportedCapabilities.map((c) => [c.id, c]))
     : CAPABILITY_MAP;
 
   const { manifest, contents, schemaVersion } = input;
+  const manifestInputRecord: Record<string, unknown> = {
+    ...(manifest as Record<string, unknown>),
+    ...(schemaVersion !== undefined && manifest.schemaVersion === undefined
+      ? { schemaVersion }
+      : {}),
+  };
+  const normalized = normalizeModManifest(manifestInputRecord, {
+    mode: 'runtime',
+    maxSupportedModApiVersion: hostApiMax,
+    requireExplicitModApiVersion: hostContext?.requireExplicitModApiVersion,
+  });
+
   const parsedField = parseSupportedGameVersionInput(manifest.supportedGameVersion);
-  const modTargetRaw = parsedField.supportedGameVersion;
+  const modTargetRaw = parsedField.supportedGameVersion || normalized.effectiveTargetGameVersion;
   const modMinRaw =
     manifest.minimumGameVersion?.trim() ||
     manifest.minGameVersion?.trim() ||
@@ -836,19 +1213,11 @@ export function evaluateModCompatibility(
     }
   }
 
-  const requiredModApi =
-    manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
-  const parsedReqApi = parseGameVersion(requiredModApi);
-  const parsedHostApi = parseGameVersion(hostApiVer);
-  let modApiCompatible = true;
-  if (!parsedReqApi || !parsedHostApi) {
-    modApiCompatible = false;
-    reasons.push(`Invalid Mod API version "${requiredModApi}" (host: "${hostApiVer}").`);
-  } else if (compareGameVersionTuples(parsedReqApi, parsedHostApi) > 0) {
-    modApiCompatible = false;
-    reasons.push(
-      `Mod requires Mod API v${requiredModApi}, but current runtime provides Mod API v${hostApiVer}.`
-    );
+  let modApiCompatible = normalized.modApi.compatible && (normalized.minModApi?.compatible ?? true);
+  if (!normalized.modApi.compatible && normalized.modApi.errorMessage) {
+    reasons.push(normalized.modApi.errorMessage);
+  } else if (normalized.minModApi && !normalized.minModApi.compatible && normalized.minModApi.errorMessage) {
+    reasons.push(normalized.minModApi.errorMessage);
   }
 
   const requiredCapabilities = deriveRequiredModCapabilities(manifest, contents, schemaVersion);
@@ -869,11 +1238,10 @@ export function evaluateModCompatibility(
         `Capability "${capId}" requires game version >= ${spec.minGameVersion} (current: ${hostCurrent}).`
       );
     }
-    const specMinApi = parseGameVersion(spec.minModApiVersion);
-    if (specMinApi && parsedHostApi && compareGameVersionTuples(parsedHostApi, specMinApi) < 0) {
+    if (spec.minModApiVersion > hostApiMax) {
       unsupportedCapabilitiesForGameVersion.push(capId);
       reasons.push(
-        `Capability "${capId}" requires Mod API >= ${spec.minModApiVersion} (current: ${hostApiVer}).`
+        `Capability "${capId}" requires Mod API v${spec.minModApiVersion} (runtime supports up to v${hostApiMax}).`
       );
     }
   }
@@ -1284,6 +1652,7 @@ export function getCentralGameCompatibilityConfig() {
     defaultCompatibilityRange: defaultRange,
     modApiSchema: WOA_MOD_API_SCHEMA,
     modApiVersion: WOA_MOD_API_VERSION,
+    maximumSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
     packageFormatVersion: WOA_PACKAGE_FORMAT_VERSION,
     currentContentSchemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
     supportedContentSchemaVersions: [...SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS],
@@ -1352,13 +1721,13 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     title: 'Manifest & Load Order',
     file: 'mod.json / data/load_order.json',
     schemaId: 'woa.mod.v1',
-    sinceApiVersion: '1.0.0',
+    sinceApiVersion: '1',
     summary:
       'Top-level declarative metadata, version bounds, dependency constraints, and deterministic module load ordering. No native binaries or DLLs permitted for standard mods.',
     fields: [
       { name: 'modId', type: 'string (reverse-domain)', required: true, description: 'Unique namespace prefix for all registered IDs (e.g. com.studio.skyreach).' },
       { name: 'version', type: 'string (SemVer)', required: true, description: 'Semantic version used for dependency constraint resolution.' },
-      { name: 'modApiVersion', type: 'string', required: true, description: 'Mod API contract version targeting e.g. "1.0.0".' },
+      { name: 'modApiVersion', type: 'integer', required: true, description: 'Mod API contract integer version targeting e.g. 1.' },
       { name: 'packageFormatVersion', type: 'number', required: true, description: 'Archive layout version (2 for current .woamod, backward-compatible with 1).' },
       { name: 'compatibility.requiresNativeCode', type: 'boolean (false)', required: true, description: 'Always false for standard data-driven mods across Windows and Android.' },
       { name: 'loadOrder', type: '{ priority, loadAfter[], loadBefore[] }', required: false, description: 'Deterministic override ordering relative to core or companion mods.' },
@@ -1369,7 +1738,7 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
         schemaVersion: 2,
         packageFormatVersion: 2,
         modApiSchema: 'woa.mod-api.v1',
-        modApiVersion: '1.0.0',
+        modApiVersion: WOA_MOD_API_VERSION,
         modId: 'com.adventureforge.skyreach_relics',
         version: '1.2.0',
         supportedGameVersion: CURRENT_GAME_VERSION,
@@ -1404,7 +1773,7 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     title: 'Items, Weapons, Armor, NPCs & Creatures',
     file: 'data/items.json · weapons.json · armor.json · npcs.json · monsters.json',
     schemaId: 'woa.content.v1',
-    sinceApiVersion: '1.0.0',
+    sinceApiVersion: '1',
     summary:
       'Every content record uses namespaced "modId:object_id" identifiers resolved by the World of Adventure data registry at boot without native scripting.',
     fields: [
@@ -1439,7 +1808,7 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     title: 'Quests, Branches & Dialogue Trees',
     file: 'data/quests.json · data/dialogues.json',
     schemaId: 'woa.dialogue.v1',
-    sinceApiVersion: '1.0.0',
+    sinceApiVersion: '1',
     summary:
       'Declarative quest state machines (kill, collect, talk, reach_location) linked cleanly to directed acyclic quest chains and branching NPC dialogue trees.',
     fields: [
@@ -1479,7 +1848,7 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     title: 'World Objects, Loot Tables, Buildings & Spawns',
     file: 'data/world_objects.json · loot_tables.json · buildings.json · spawns.json',
     schemaId: 'woa.world.v1',
-    sinceApiVersion: '1.0.0',
+    sinceApiVersion: '1',
     summary:
       'Data-driven placement of interactive shrines, chests, portals, doors, harvest nodes, modular buildings, weighted loot tables, and regional spawn rules.',
     fields: [
@@ -1510,7 +1879,7 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     title: 'Animations, Audio Cues, Materials & Localization',
     file: 'data/animations.json · audio.json · materials.json · localization/*.json',
     schemaId: 'woa.presentation.v1',
-    sinceApiVersion: '1.0.0',
+    sinceApiVersion: '1',
     summary:
       'Cross-platform PBR material presets, spatial audio cues, animation timing/hit-frame triggers, and multi-locale string tables loaded dynamically by the engine.',
     fields: [
@@ -1544,14 +1913,18 @@ export function buildModCompatibilityInfo(
   targetPlatform: TargetPlatform,
   contents?: Partial<ModContentDatabase>
 ): ModCompatibilityInfo {
+  const normalized = normalizeModManifest(manifest as unknown as Record<string, unknown>, {
+    mode: 'runtime',
+  });
   const range = resolveModGameVersionRange(manifest);
   const capabilityEval = evaluateModCompatibility({
     manifest,
     contents,
     schemaVersion: manifest.packageFormatVersion,
   });
+  const resolvedModApiVersion = normalized.modApi.resolvedVersion ?? WOA_MOD_API_VERSION;
   const minModApiVersion =
-    manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
+    normalized.minModApi?.resolvedVersion ?? resolvedModApiVersion;
   const schemaVersion =
     manifest.schemaVersion ??
     manifest.packageFormatVersion ??
@@ -1561,8 +1934,9 @@ export function buildModCompatibilityInfo(
 
   return {
     modApiSchema: WOA_MOD_API_SCHEMA,
-    modApiVersion: manifest.modApiVersion || WOA_MOD_API_VERSION,
+    modApiVersion: resolvedModApiVersion,
     minModApiVersion,
+    maximumSupportedModApiVersion: MAX_SUPPORTED_MOD_API_VERSION,
     packageFormatVersion: manifest.packageFormatVersion || WOA_PACKAGE_FORMAT_VERSION,
     schemaVersion,
     compatiblePackageFormats: [...WOA_COMPATIBLE_PACKAGE_FORMATS],

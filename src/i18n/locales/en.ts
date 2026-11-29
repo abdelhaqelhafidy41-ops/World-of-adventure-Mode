@@ -1,3 +1,5 @@
+import { GAME_COMPATIBILITY_CONFIG } from '@/src/core/version';
+
 export const en = {
   // App & Brand
   'app.name': 'WoA Mod Studio',
@@ -130,7 +132,7 @@ export const en = {
   'createMod.authorPlaceholder': 'Studio or Creator Name',
   'createMod.versionLabel': 'Initial Version (SemVer)',
   'createMod.gameVersionLabel': 'Game Version',
-  'createMod.gameVersionPlaceholder': 'Enter game version (minimum 1.1.24)',
+  'createMod.gameVersionPlaceholder': `Enter game version (minimum ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion})`,
   'createMod.descriptionLabel': 'Description (Default / English)',
   'createMod.descriptionPlaceholder': 'Describe what items, creatures, quests, or structures this mod adds…',
   'createMod.descriptionArLabel': 'Arabic Description (العربية — Optional)',
@@ -140,8 +142,8 @@ export const en = {
   'createMod.previewTreeTitle': 'Generated Project Structure',
   'createMod.createBtn': 'Create Mod Project',
   'createMod.errNameRequired': 'Mod name is required.',
-  'createMod.errGameVersionMin': 'Game version must be 1.1.24 or higher.',
-  'createMod.errGameVersionFormat': 'Enter a valid game version, for example 1.1.24.',
+  'createMod.errGameVersionMin': `Game version must be ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion} or higher.`,
+  'createMod.errGameVersionFormat': `Enter a valid game version, for example ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion}.`,
 
   // Templates
   'tpl.blank.label': 'Blank Standard',
@@ -437,8 +439,12 @@ export const en = {
   'validation.noIssuesTitle': 'All Checks Passed',
   'validation.noIssuesDesc': 'No errors or warnings found in manifests, assets, schemas, or dependencies.',
   'validation.inspectBtn': 'Inspect',
-  'validation.metaGameVer': 'World of Adventure',
-  'validation.metaMinGameVer': 'Min Game Ver',
+  'validation.metaGameVer': 'Current Game Version',
+  'validation.metaMinGameVer': 'Minimum Supported Game Version',
+  'validation.metaModCompat': 'Mod Compatibility',
+  'validation.metaModApi': 'Mod API',
+  'validation.metaCompatStatusOk': 'Compatible',
+  'validation.metaCompatStatusBad': 'Incompatible',
   'validation.metaCreatorVer': 'Mod Creator',
   'validation.metaModVer': 'Mod Version',
   'validation.metaSchemaVer': 'Content Schema',
@@ -1020,6 +1026,12 @@ export const en = {
   'validator.unsupportedGameVerSuggestion': 'Enter a valid game version (minimum {{minGameVer}}, current {{currentGameVer}}), for example {{currentGameVer}}.',
   'validator.invalidMaxGameVerProblem': 'Optional maxGameVersion "{{version}}" is invalid; wildcard or out-of-range caps like "2.x" are not supported.',
   'validator.invalidMaxGameVerSuggestion': 'Leave maxGameVersion empty for unrestricted forward compatibility, or specify a valid SemVer such as "{{currentGameVer}}".',
+  'validator.targetAheadProblem': 'Mod targets World of Adventure {{targetGameVer}}, which is ahead of the current configured game version {{currentGameVer}}.',
+  'validator.targetAheadSuggestion': 'Set target supportedGameVersion to {{currentGameVer}} (or a version between {{minGameVer}} and {{currentGameVer}}) for immediate compatibility.',
+  'validator.incompatibleModApiProblem': 'Mod requires Mod API v{{requiredApi}}, which is not supported by the current runtime (Mod API v{{currentApi}}).',
+  'validator.incompatibleModApiSuggestion': 'Lower minModApiVersion to {{currentApi}} or target only API capabilities supported in Mod API v{{currentApi}}.',
+  'validator.unsupportedCapabilityProblem': 'Mod requires unsupported Mod API capabilities ({{capabilities}}) for World of Adventure {{currentGameVer}} (Mod API v{{currentApi}}).',
+  'validator.unsupportedCapabilitySuggestion': 'Remove unsupported requiredCapabilities or ensure every feature is available in game {{currentGameVer}} / Mod API v{{currentApi}}.',
   'validator.unsupportedSchemaProblem': 'File "{{path}}" declares unsupported schemaVersion "{{schemaVersion}}" (supported: {{supported}}).',
   'validator.unsupportedSchemaSuggestion': 'Update schemaVersion to one of the supported versions ({{supported}}).',
   'validator.emptyCategoriesProblem': 'No mod categories are selected.',

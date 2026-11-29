@@ -15,8 +15,11 @@ import {
   WOA_MOD_API_VERSION,
   WOA_PACKAGE_FORMAT_VERSION,
   buildModCompatibilityInfo,
+  enumeratePatchVersionsInRange,
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
+  parseSupportedGameVersionInput,
+  resolveModGameVersionRange,
 } from '@/src/core/api/woaModApiSpec';
 import { APP_VERSION } from '@/src/core/version';
 import {
@@ -985,13 +988,8 @@ function buildRuntimeModJson(
       ? (stripPrototypePollution(manifest.extensions) as Record<string, unknown>)
       : undefined;
 
-  const supportedGameVersions = Array.from(
-    new Set([
-      compatibility.minGameVersion,
-      manifest.supportedGameVersion,
-      CURRENT_GAME_VERSION,
-    ].filter(Boolean))
-  );
+  const range = compatibility.compatibilityRange ?? resolveModGameVersionRange(manifest);
+  const supportedGameVersions = enumeratePatchVersionsInRange(range.min, range.max);
 
   return JSON.stringify(
     {
@@ -1002,6 +1000,7 @@ function buildRuntimeModJson(
       compatiblePackageFormats: compatibility.compatiblePackageFormats,
       modApiSchema: WOA_MOD_API_SCHEMA,
       modApiVersion: compatibility.modApiVersion,
+      minModApiVersion: compatibility.minModApiVersion ?? compatibility.modApiVersion,
       modCreatorVersion: APP_VERSION,
       currentGameVersion: CURRENT_GAME_VERSION,
       supportedGameVersions,
@@ -1013,8 +1012,13 @@ function buildRuntimeModJson(
       ...(localized ? { localized } : {}),
       ...(manifest.translations ? { translations: manifest.translations } : {}),
       supportedGameVersion: manifest.supportedGameVersion,
-      minGameVersion: compatibility.minGameVersion,
-      ...(compatibility.maxGameVersion ? { maxGameVersion: compatibility.maxGameVersion } : {}),
+      minGameVersion: range.min,
+      maxGameVersion: range.max,
+      minimumSupportedGameVersion: range.min,
+      maximumSupportedGameVersion: range.max,
+      maxGameVersionExclusive: range.maxExclusive,
+      compatibilityRange: range,
+      requiredCapabilities: compatibility.requiredCapabilities ?? [],
       categories: manifest.categories,
       ...(manifest.templateId ? { templateId: manifest.templateId } : {}),
       ...(manifest.changelog?.length ? { changelog: manifest.changelog } : {}),
@@ -1085,8 +1089,12 @@ async function runBuildPipeline(
   );
   const warnings = validationReport.issues.filter((i) => i.severity === 'warning');
   const dependencies = project.manifest.dependencies ?? [];
-  const compatibility = buildModCompatibilityInfo(project.manifest, targetPlatform);
   const contents = resolveProjectContents(project);
+  const compatibility = buildModCompatibilityInfo(
+    project.manifest,
+    targetPlatform,
+    contents
+  );
   const registeredObjectCount = validationReport.checkedObjects;
 
   pipelineSteps.push({
@@ -3487,6 +3495,7 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         parsed.description ?? '',
         parsed.translations?.description ?? localized?.description
       );
+      const parsedVer = parseSupportedGameVersionInput(parsed.supportedGameVersion);
       return createModProject({
         modId: safeModId,
         name: mergedName.value,
@@ -3495,10 +3504,17 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         author: parsed.author || 'Imported Author',
         description: mergedDesc.value,
         descriptionAr: mergedDesc.translations?.ar,
-        supportedGameVersion:
-          typeof parsed.supportedGameVersion === 'string' && parsed.supportedGameVersion.trim()
-            ? parsed.supportedGameVersion.trim()
-            : DEFAULT_GAME_VERSION,
+        supportedGameVersion: parsedVer.supportedGameVersion || DEFAULT_GAME_VERSION,
+        ...(parsed.minGameVersion || parsedVer.minGameVersion
+          ? { minGameVersion: parsed.minGameVersion || parsedVer.minGameVersion }
+          : {}),
+        ...(parsed.maxGameVersion || parsedVer.maxGameVersion
+          ? { maxGameVersion: parsed.maxGameVersion || parsedVer.maxGameVersion }
+          : {}),
+        ...(parsed.minModApiVersion ? { minModApiVersion: parsed.minModApiVersion } : {}),
+        ...(parsed.requiredCapabilities?.length
+          ? { requiredCapabilities: parsed.requiredCapabilities }
+          : {}),
         categories: parsed.categories?.length ? parsed.categories : ['Items'],
       });
     }
@@ -3603,14 +3619,25 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         }
       : undefined;
 
-  const importedGameVersion =
-    typeof rawManifest.supportedGameVersion === 'string'
-      ? rawManifest.supportedGameVersion.trim()
-      : '';
+  const parsedGameVerObj = parseSupportedGameVersionInput(rawManifest.supportedGameVersion);
+  const importedGameVersion = parsedGameVerObj.supportedGameVersion;
+  const importedMinGameVersion =
+    (typeof rawManifest.minGameVersion === 'string' && rawManifest.minGameVersion.trim()) ||
+    parsedGameVerObj.minGameVersion ||
+    MIN_SUPPORTED_GAME_VERSION;
   const importedMaxGameVersion =
-    typeof rawManifest.maxGameVersion === 'string' && rawManifest.maxGameVersion.trim()
+    (typeof rawManifest.maxGameVersion === 'string' && rawManifest.maxGameVersion.trim()
       ? rawManifest.maxGameVersion.trim()
+      : undefined) ?? parsedGameVerObj.maxGameVersion;
+  const importedMinModApiVersion =
+    typeof rawManifest.minModApiVersion === 'string' && rawManifest.minModApiVersion.trim()
+      ? rawManifest.minModApiVersion.trim()
       : undefined;
+  const importedRequiredCapabilities = Array.isArray(rawManifest.requiredCapabilities)
+    ? rawManifest.requiredCapabilities
+        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        .map((c) => c.trim())
+    : undefined;
   const resolvedPackageFormat =
     parseSchemaVersionNumber(rawManifest.packageFormatVersion) ??
     parseSchemaVersionNumber(rawManifest.schemaVersion) ??
@@ -3623,6 +3650,8 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'compatiblePackageFormats',
     'modApiSchema',
     'modApiVersion',
+    'minModApiVersion',
+    'requiredCapabilities',
     'modCreatorVersion',
     'currentGameVersion',
     'supportedGameVersions',
@@ -3636,6 +3665,10 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'supportedGameVersion',
     'minGameVersion',
     'maxGameVersion',
+    'minimumSupportedGameVersion',
+    'maximumSupportedGameVersion',
+    'maxGameVersionExclusive',
+    'compatibilityRange',
     'categories',
     'entryPoint',
     'templateId',
@@ -3693,9 +3726,13 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     description: mergedDesc.value,
     ...(manifestTranslations ? { translations: manifestTranslations } : {}),
     supportedGameVersion: importedGameVersion,
-    minGameVersion: rawManifest.minGameVersion || MIN_SUPPORTED_GAME_VERSION,
+    minGameVersion: importedMinGameVersion,
     ...(importedMaxGameVersion ? { maxGameVersion: importedMaxGameVersion } : {}),
     modApiVersion: rawManifest.modApiVersion || WOA_MOD_API_VERSION,
+    ...(importedMinModApiVersion ? { minModApiVersion: importedMinModApiVersion } : {}),
+    ...(importedRequiredCapabilities && importedRequiredCapabilities.length > 0
+      ? { requiredCapabilities: importedRequiredCapabilities }
+      : {}),
     packageFormatVersion: resolvedPackageFormat,
     categories: rawManifest.categories?.length ? rawManifest.categories : ['Items'],
     entryPoint: sanitizeManifestEntryPoint(rawManifest.entryPoint),

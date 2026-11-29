@@ -57,16 +57,19 @@ import {
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
   DATA_CONTENT_FILE_SEMANTIC_TYPES,
+  evaluateModCompatibility,
   getSemanticContentTypeForFilePath,
   isDisallowedGenericDataCategory,
   isPackageMetadataFilePath,
   MIN_SUPPORTED_GAME_VERSION,
   normalizeCanonicalContentType,
+  resolveModGameVersionRange,
   SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS,
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
   validateMaxGameVersion,
   validateSupportedGameVersion,
+  WOA_MOD_API_VERSION,
 } from '@/src/core/api/woaModApiSpec';
 import { t, type TranslationKey } from '@/src/i18n';
 import {
@@ -3231,6 +3234,81 @@ export async function validateModProject(
     }
   }
 
+  const resolvedRange = resolveModGameVersionRange(manifest);
+  const compatEval = evaluateModCompatibility(
+    {
+      manifest,
+      contents,
+      schemaVersion:
+        detectedSchemaVersion ??
+        (manifest.packageFormatVersion && isSupportedContentSchemaVersion(manifest.packageFormatVersion)
+          ? parseSchemaVersionNumber(manifest.packageFormatVersion) ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION
+          : CURRENT_MOD_CONTENT_SCHEMA_VERSION),
+    },
+    {
+      currentGameVersion: CURRENT_GAME_VERSION,
+      minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      modApiVersion: WOA_MOD_API_VERSION,
+    }
+  );
+
+  if (gameVer && gameVerResult.valid && !compatEval.gameVersionCompatible) {
+    pushIssue('warning', 'TARGET_GAME_VERSION_AHEAD_OF_CURRENT', 'manifest', {
+      file: activeManifestFile,
+      object: manifest.name || t('validator.obj.manifest'),
+      property: 'supportedGameVersion',
+      problem: t('validator.targetAheadProblem', {
+        targetGameVer: gameVer,
+        currentGameVer: CURRENT_GAME_VERSION,
+      }),
+      suggestion: t('validator.targetAheadSuggestion', {
+        currentGameVer: CURRENT_GAME_VERSION,
+        minGameVer: MIN_SUPPORTED_GAME_VERSION,
+      }),
+      targetType: 'manifest',
+    });
+  }
+
+  if (!compatEval.modApiCompatible) {
+    const reqApi =
+      manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
+    pushIssue('error', 'INCOMPATIBLE_MOD_API_VERSION', 'manifest', {
+      file: activeManifestFile,
+      object: manifest.name || t('validator.obj.manifest'),
+      property: 'minModApiVersion',
+      problem: t('validator.incompatibleModApiProblem', {
+        requiredApi: reqApi,
+        currentApi: WOA_MOD_API_VERSION,
+      }),
+      suggestion: t('validator.incompatibleModApiSuggestion', {
+        currentApi: WOA_MOD_API_VERSION,
+      }),
+      targetType: 'manifest',
+    });
+  }
+
+  if (!compatEval.capabilitiesCompatible) {
+    const unsupportedList = [
+      ...compatEval.missingCapabilities,
+      ...compatEval.unsupportedCapabilitiesForGameVersion,
+    ].join(', ');
+    pushIssue('error', 'UNSUPPORTED_API_CAPABILITY', 'manifest', {
+      file: activeManifestFile,
+      object: manifest.name || t('validator.obj.manifest'),
+      property: 'requiredCapabilities',
+      problem: t('validator.unsupportedCapabilityProblem', {
+        capabilities: unsupportedList,
+        currentGameVer: CURRENT_GAME_VERSION,
+        currentApi: WOA_MOD_API_VERSION,
+      }),
+      suggestion: t('validator.unsupportedCapabilitySuggestion', {
+        currentGameVer: CURRENT_GAME_VERSION,
+        currentApi: WOA_MOD_API_VERSION,
+      }),
+      targetType: 'manifest',
+    });
+  }
+
   // Sort: errors first, then warnings
   issues.sort((a, b) => {
     if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
@@ -3287,6 +3365,11 @@ export async function validateModProject(
     currentGameVersion: CURRENT_GAME_VERSION,
     minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
     targetGameVersion: gameVer || CURRENT_GAME_VERSION,
+    compatibilityRangeDisplay: resolvedRange.display,
+    compatibilityRangeExpression: resolvedRange.expression,
+    modApiVersion:
+      manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION,
+    compatibility: compatEval,
     modCreatorVersion: APP_VERSION,
     contentSchemaVersion:
       detectedSchemaVersion ??

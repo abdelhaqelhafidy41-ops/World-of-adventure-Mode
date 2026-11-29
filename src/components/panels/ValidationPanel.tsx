@@ -12,6 +12,8 @@ import {
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
   MIN_SUPPORTED_GAME_VERSION,
+  resolveModGameVersionRange,
+  WOA_MOD_API_VERSION,
 } from '@/src/core/api/woaModApiSpec';
 import { APP_VERSION } from '@/src/core/version';
 import { useI18n } from '@/src/i18n';
@@ -195,6 +197,35 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
           <span>{t('validation.metaMinGameVer')}:</span>
           <strong dir="ltr" className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {report?.minSupportedGameVersion ?? MIN_SUPPORTED_GAME_VERSION}
+          </strong>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span>{t('validation.metaModCompat')}:</span>
+          <strong dir="ltr" className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {report?.compatibilityRangeDisplay ??
+              resolveModGameVersionRange({
+                supportedGameVersion: CURRENT_GAME_VERSION,
+                minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+              }).display}
+          </strong>
+          {report?.compatibility && (
+            <span
+              className={`font-medium ${
+                report.compatibility.compatible
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-red-700 dark:text-red-400'
+              }`}
+            >
+              ({report.compatibility.compatible
+                ? t('validation.metaCompatStatusOk')
+                : t('validation.metaCompatStatusBad')})
+            </span>
+          )}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span>{t('validation.metaModApi')}:</span>
+          <strong dir="ltr" className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            v{report?.modApiVersion ?? WOA_MOD_API_VERSION}
           </strong>
         </span>
         <span className="inline-flex items-center gap-1.5">

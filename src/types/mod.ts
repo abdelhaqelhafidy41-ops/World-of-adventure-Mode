@@ -293,14 +293,39 @@ export interface ModLoadOrderConfig {
   loadBefore: string[];
 }
 
+export interface GameVersionRangeSpec {
+  min: string;
+  max: string;
+  maxExclusive: string;
+  expression: string;
+  display: string;
+}
+
+export interface ModCapabilityCompatibilitySummary {
+  compatible: boolean;
+  gameVersionCompatible: boolean;
+  modApiCompatible: boolean;
+  capabilitiesCompatible: boolean;
+  requiredCapabilities: string[];
+  missingCapabilities: string[];
+  unsupportedCapabilitiesForGameVersion: string[];
+  reasons: string[];
+}
+
 export interface ModCompatibilityInfo {
   modApiSchema: string;
   modApiVersion: string;
+  minModApiVersion?: string;
   packageFormatVersion: number;
   compatiblePackageFormats: number[];
+  currentGameVersion?: string;
   supportedGameVersion: string;
   minGameVersion: string;
   maxGameVersion?: string;
+  maxGameVersionExclusive?: string;
+  compatibilityRange?: GameVersionRangeSpec;
+  requiredCapabilities?: string[];
+  capabilityCompatibility?: ModCapabilityCompatibilitySummary;
   executionModel: 'data-driven';
   requiresNativeCode: boolean;
   backwardCompatible: boolean;
@@ -344,6 +369,8 @@ export interface ModManifest {
   minGameVersion?: string;
   maxGameVersion?: string;
   modApiVersion?: string;
+  minModApiVersion?: string;
+  requiredCapabilities?: string[];
   packageFormatVersion?: number;
   categories: ModCategory[];
   entryPoint: string;
@@ -378,7 +405,10 @@ export interface CreateModInput {
   description: string;
   descriptionAr?: string;
   supportedGameVersion: string;
+  minGameVersion?: string;
   maxGameVersion?: string;
+  minModApiVersion?: string;
+  requiredCapabilities?: string[];
   categories: ModCategory[];
   targetPlatforms?: TargetPlatform[];
   templateId?: ModTemplateId;
@@ -443,6 +473,10 @@ export interface ModValidationReport {
   currentGameVersion?: string;
   minSupportedGameVersion?: string;
   targetGameVersion?: string;
+  compatibilityRangeDisplay?: string;
+  compatibilityRangeExpression?: string;
+  modApiVersion?: string;
+  compatibility?: ModCapabilityCompatibilitySummary;
   modCreatorVersion?: string;
   contentSchemaVersion?: number;
 }
@@ -663,6 +697,7 @@ export interface EditorSettings {
   theme: 'dark' | 'light';
   defaultAuthor: string;
   defaultGameVersion: string;
+  knownCurrentGameVersion?: string;
   defaultTargetPlatform: TargetPlatform;
   viewportGrid: boolean;
   viewportAxes: boolean;

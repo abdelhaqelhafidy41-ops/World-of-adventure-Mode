@@ -1,5 +1,7 @@
 import {
+  CURRENT_GAME_VERSION,
   DEFAULT_GAME_VERSION,
+  compareGameVersions,
   validateSupportedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
 import {
@@ -50,6 +52,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   theme: 'dark',
   defaultAuthor: 'Creator',
   defaultGameVersion: DEFAULT_GAME_VERSION,
+  knownCurrentGameVersion: CURRENT_GAME_VERSION,
   defaultTargetPlatform: 'universal',
   viewportGrid: true,
   viewportAxes: true,
@@ -615,10 +618,26 @@ export async function listBuildHistory(
   }
 }
 
-function syncStoredLanguageFallback(settings: EditorSettings): EditorSettings {
+export function syncStoredLanguageFallback(settings: EditorSettings): EditorSettings {
   let normalized = settings;
-  if (!validateSupportedGameVersion(normalized.defaultGameVersion).valid) {
-    normalized = { ...normalized, defaultGameVersion: DEFAULT_GAME_VERSION };
+  const verCheck = validateSupportedGameVersion(normalized.defaultGameVersion);
+  if (!verCheck.valid) {
+    normalized = {
+      ...normalized,
+      defaultGameVersion: DEFAULT_GAME_VERSION,
+      knownCurrentGameVersion: CURRENT_GAME_VERSION,
+    };
+  } else if (
+    normalized.knownCurrentGameVersion !== CURRENT_GAME_VERSION &&
+    compareGameVersions(normalized.defaultGameVersion, CURRENT_GAME_VERSION) < 0
+  ) {
+    normalized = {
+      ...normalized,
+      defaultGameVersion: DEFAULT_GAME_VERSION,
+      knownCurrentGameVersion: CURRENT_GAME_VERSION,
+    };
+  } else if (!normalized.knownCurrentGameVersion) {
+    normalized = { ...normalized, knownCurrentGameVersion: CURRENT_GAME_VERSION };
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {

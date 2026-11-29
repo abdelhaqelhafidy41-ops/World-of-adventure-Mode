@@ -7,10 +7,17 @@ import {
   WOA_MOD_API_VERSION,
   WOA_PACKAGE_FORMAT_VERSION,
   compareGameVersionTuples,
+  compareGameVersions,
+  enumeratePatchVersionsInRange,
+  evaluateModCompatibility,
+  incrementPatchVersion,
+  isGameVersionInCompatibilityRange,
   isSupportedContentSchemaVersion,
   normalizeCanonicalContentType,
   parseGameVersion,
   parseSchemaVersionNumber,
+  parseSupportedGameVersionInput,
+  resolveModGameVersionRange,
   validateMaxGameVersion,
   validateSupportedGameVersion,
   type GameVersionValidationResult,
@@ -45,6 +52,13 @@ export {
   SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS,
   parseGameVersion,
   compareGameVersionTuples,
+  compareGameVersions,
+  incrementPatchVersion,
+  enumeratePatchVersionsInRange,
+  parseSupportedGameVersionInput,
+  resolveModGameVersionRange,
+  isGameVersionInCompatibilityRange,
+  evaluateModCompatibility,
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
   validateMaxGameVersion,
@@ -64,13 +78,10 @@ export const MOD_CATEGORIES: ModCategory[] = [
   'UI',
 ];
 
-export const SUPPORTED_GAME_VERSIONS: string[] = [
-  '1.1.24',
-  CURRENT_GAME_VERSION,
-  '1.1.26',
-  '1.2.0',
-  '2.0.0',
-];
+export const SUPPORTED_GAME_VERSIONS: string[] = enumeratePatchVersionsInRange(
+  MIN_SUPPORTED_GAME_VERSION,
+  CURRENT_GAME_VERSION
+);
 
 export function suggestModId(name: string, author = 'creator'): string {
   const cleanAuthor = author
@@ -197,7 +208,13 @@ export function createModProject(input: CreateModInput): ModProject {
 
   const resolvedGameVersion =
     input.supportedGameVersion?.trim() || DEFAULT_GAME_VERSION;
+  const resolvedMinGameVersion =
+    input.minGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
   const resolvedMaxGameVersion = input.maxGameVersion?.trim();
+  const resolvedMinModApiVersion = input.minModApiVersion?.trim();
+  const resolvedCapabilities = input.requiredCapabilities
+    ?.map((c) => c.trim())
+    .filter(Boolean);
 
   const manifest: ModManifest = {
     modId,
@@ -214,9 +231,13 @@ export function createModProject(input: CreateModInput): ModProject {
         }
       : {}),
     supportedGameVersion: resolvedGameVersion,
-    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+    minGameVersion: resolvedMinGameVersion,
     ...(resolvedMaxGameVersion ? { maxGameVersion: resolvedMaxGameVersion } : {}),
     modApiVersion: WOA_MOD_API_VERSION,
+    ...(resolvedMinModApiVersion ? { minModApiVersion: resolvedMinModApiVersion } : {}),
+    ...(resolvedCapabilities && resolvedCapabilities.length > 0
+      ? { requiredCapabilities: Array.from(new Set(resolvedCapabilities)) }
+      : {}),
     packageFormatVersion: WOA_PACKAGE_FORMAT_VERSION,
     categories,
     entryPoint: 'scripts/main.ts',

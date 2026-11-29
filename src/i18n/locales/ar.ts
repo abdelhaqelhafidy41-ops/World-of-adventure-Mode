@@ -1,3 +1,4 @@
+import { GAME_COMPATIBILITY_CONFIG } from '@/src/core/version';
 import type { TranslationDictionary } from './en';
 
 export const ar: TranslationDictionary = {
@@ -132,7 +133,7 @@ export const ar: TranslationDictionary = {
   'createMod.authorPlaceholder': 'اسم المطور أو الاستوديو',
   'createMod.versionLabel': 'الإصدار المبدئي (SemVer)',
   'createMod.gameVersionLabel': 'إصدار اللعبة',
-  'createMod.gameVersionPlaceholder': 'أدخل إصدار اللعبة (الحد الأدنى 1.1.24)',
+  'createMod.gameVersionPlaceholder': `أدخل إصدار اللعبة (الحد الأدنى ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion})`,
   'createMod.descriptionLabel': 'الوصف (الافتراضي / الإنجليزية)',
   'createMod.descriptionPlaceholder': 'اشرح العناصر أو الأسلحة أو المخلوقات أو المهام التي يضيفها التعديل…',
   'createMod.descriptionArLabel': 'الوصف بالعربية (اختياري)',
@@ -142,8 +143,8 @@ export const ar: TranslationDictionary = {
   'createMod.previewTreeTitle': 'هيكل المشروع المُنشأ',
   'createMod.createBtn': 'إنشاء مشروع التعديل',
   'createMod.errNameRequired': 'اسم التعديل مطلوب.',
-  'createMod.errGameVersionMin': 'يجب أن يكون إصدار اللعبة 1.1.24 أو أحدث.',
-  'createMod.errGameVersionFormat': 'أدخل إصدار لعبة صالحاً، على سبيل المثال 1.1.24.',
+  'createMod.errGameVersionMin': `يجب أن يكون إصدار اللعبة ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion} أو أحدث.`,
+  'createMod.errGameVersionFormat': `أدخل إصدار لعبة صالحاً، على سبيل المثال ${GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion}.`,
 
   // Templates
   'tpl.blank.label': 'مشروع قياسي فارغ',
@@ -439,8 +440,12 @@ export const ar: TranslationDictionary = {
   'validation.noIssuesTitle': 'اجتاز التعديل جميع الفحوصات',
   'validation.noIssuesDesc': 'لم يتم العثور على أخطاء أو تحذيرات في البيانات أو الأصول أو الاعتماديات.',
   'validation.inspectBtn': 'فحص',
-  'validation.metaGameVer': 'إصدار World of Adventure',
-  'validation.metaMinGameVer': 'الحد الأدنى للعبة',
+  'validation.metaGameVer': 'إصدار اللعبة الحالي',
+  'validation.metaMinGameVer': 'الحد الأدنى المدعوم لإصدار اللعبة',
+  'validation.metaModCompat': 'توافق التعديل',
+  'validation.metaModApi': 'واجهة Mod API',
+  'validation.metaCompatStatusOk': 'متوافق',
+  'validation.metaCompatStatusBad': 'غير متوافق',
   'validation.metaCreatorVer': 'منشئ التعديلات',
   'validation.metaModVer': 'إصدار التعديل',
   'validation.metaSchemaVer': 'مخطط المحتوى',
@@ -1022,6 +1027,12 @@ export const ar: TranslationDictionary = {
   'validator.unsupportedGameVerSuggestion': 'أدخل إصدار لعبة صالحاً (الحد الأدنى {{minGameVer}}، الحالي {{currentGameVer}})، على سبيل المثال {{currentGameVer}}.',
   'validator.invalidMaxGameVerProblem': 'قيمة maxGameVersion الاختيارية "{{version}}" غير صالحة؛ لا يُدعم استخدام أحرف البدل مثل "2.x" أو القيود خارج النطاق.',
   'validator.invalidMaxGameVerSuggestion': 'اترك maxGameVersion فارغاً للتوافق المستقبلي غير المقيد، أو حدّد إصدار SemVer صالحاً مثل "{{currentGameVer}}".',
+  'validator.targetAheadProblem': 'يستهدف التعديل إصدار World of Adventure {{targetGameVer}}، وهو أحدث من إصدار اللعبة الحالي المُعدّ {{currentGameVer}}.',
+  'validator.targetAheadSuggestion': 'اضبط supportedGameVersion على {{currentGameVer}} (أو إصداراً بين {{minGameVer}} و {{currentGameVer}}) للتوافق الفوري.',
+  'validator.incompatibleModApiProblem': 'يتطلب التعديل واجهة Mod API v{{requiredApi}} غير المدعومة في بيئة التشغيل الحالية (Mod API v{{currentApi}}).',
+  'validator.incompatibleModApiSuggestion': 'اخفض minModApiVersion إلى {{currentApi}} أو استخدم فقط القدرات المدعومة في Mod API v{{currentApi}}.',
+  'validator.unsupportedCapabilityProblem': 'يتطلب التعديل قدرات Mod API غير مدعومة ({{capabilities}}) لإصدار World of Adventure {{currentGameVer}} (Mod API v{{currentApi}}).',
+  'validator.unsupportedCapabilitySuggestion': 'أزل القدرات غير المدعومة من requiredCapabilities أو تأكد من توفر جميع الميزات في الإصدار {{currentGameVer}} / Mod API v{{currentApi}}.',
   'validator.unsupportedSchemaProblem': 'يصرّح الملف "{{path}}" بإصدار مخطط غير مدعوم schemaVersion "{{schemaVersion}}" (المدعوم: {{supported}}).',
   'validator.unsupportedSchemaSuggestion': 'حدّث schemaVersion إلى أحد الإصدارات المدعومة ({{supported}}).',
   'validator.emptyCategoriesProblem': 'لم يتم تحديد أي فئات للتعديل.',

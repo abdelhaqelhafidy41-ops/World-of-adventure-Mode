@@ -3,5 +3,9 @@
   "versionCode": 10000,
   "appName": "World of Adventure Mod Creator",
   "shortName": "WoA Modder",
-  "appId": "com.woa.modcreator"
+  "appId": "com.woa.modcreator",
+  "gameCompatibility": {
+    "currentGameVersion": "1.1.26",
+    "minSupportedGameVersion": "1.1.24"
+  }
 }

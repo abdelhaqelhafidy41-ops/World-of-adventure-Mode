@@ -103,6 +103,7 @@ export const WOAMOD_ALLOWED_ASSET_EXTENSIONS = new Set([
   'png',
   'jpg',
   'jpeg',
+  'webp',
   'wav',
   'ogg',
   'mp3',

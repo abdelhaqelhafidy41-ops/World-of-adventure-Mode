@@ -272,7 +272,7 @@ export function createModProject(input: CreateModInput): ModProject {
     modCategories: categories,
   });
   const primaryContentType =
-    normalizeCanonicalContentType(primaryModCategory) ?? 'model';
+    normalizeCanonicalContentType(primaryModCategory) ?? 'models_3d';
 
   const primaryAsset: ModAsset = {
     id: primaryAssetId,
@@ -577,8 +577,8 @@ export function createStarterSampleProject(): ModProject {
     name: 'Skyreach Waystone',
     path: 'assets/models/skyreach_waystone.woa3d',
     type: '3d-model',
-    contentType: 'world_object',
-    modCategory: 'Decoration',
+    contentType: 'buildings',
+    modCategory: 'buildings',
     preset: 'crystal-obelisk',
     format: 'WOA3D',
     sizeBytes: 18400,
@@ -611,8 +611,8 @@ export function createStarterSampleProject(): ModProject {
     name: 'Expedition Supply Crate',
     path: 'assets/models/expedition_crate.woa3d',
     type: '3d-model',
-    contentType: 'world_object',
-    modCategory: 'Decoration',
+    contentType: 'decorations',
+    modCategory: 'decorations',
     preset: 'frontier-crate',
     format: 'WOA3D',
     sizeBytes: 12100,

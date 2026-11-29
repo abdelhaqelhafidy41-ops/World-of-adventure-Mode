@@ -66,6 +66,7 @@ import {
   ContextMenuEntry,
   ContextMenuHeader,
 } from '@/src/components/common/ContextMenu';
+import { normalizeAssetModCategory } from '@/src/core/assets/assetPipeline';
 import { createPrefabFromAsset } from '@/src/core/prefab/prefabService';
 import { getAssetBlobRecord } from '@/src/core/storage/modRepository';
 import {
@@ -1214,7 +1215,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         : isRoot
           ? {
               title: asset.name,
-              subtitle: `${asset.format} · ${asset.modCategory ?? 'Item'}`,
+              subtitle: `${asset.format} · ${normalizeAssetModCategory(asset.modCategory) ?? 'items'}`,
               badge: isLocked ? t('ctx3d.lockedBadge') : t('ctx3d.rootLabel'),
             }
           : {
@@ -2459,7 +2460,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     ? ` › ${selectedNodeName}`
                     : ''}
                 {asset.locked ? ` · ${t('ctx3d.hudLockedNotice')}` : ''}
-                {` · ${asset.modCategory ?? 'Item'}`}
+                {` · ${normalizeAssetModCategory(asset.modCategory) ?? 'items'}`}
                 {asset.dimensions
                   ? ` · ${asset.dimensions.width}×${asset.dimensions.height}×${asset.dimensions.depth} m`
                   : ''}

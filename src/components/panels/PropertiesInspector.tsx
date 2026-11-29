@@ -1,5 +1,6 @@
 import React from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { normalizeAssetModCategory } from '@/src/core/assets/assetPipeline';
 import {
   CURRENT_GAME_VERSION,
   validateSupportedGameVersion,
@@ -527,7 +528,7 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({
               {t('inspector.assetRoleLabel')}
             </label>
             <select
-              value={asset.modCategory ?? 'Item'}
+              value={normalizeAssetModCategory(asset.modCategory) ?? 'items'}
               onChange={(e) =>
                 onUpdateAsset(asset.id, {
                   modCategory: e.target.value as AssetModCategory,

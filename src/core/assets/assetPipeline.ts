@@ -104,6 +104,14 @@ export const SUPPORTED_IMPORT_FORMATS: Record<string, AssetFormatSpec> = {
     nodeType: 'texture',
     defaultMime: 'image/jpeg',
   },
+  webp: {
+    ext: 'webp',
+    formatLabel: 'WEBP',
+    category: 'texture',
+    targetDirectory: 'assets/textures',
+    nodeType: 'texture',
+    defaultMime: 'image/webp',
+  },
   wav: {
     ext: 'wav',
     formatLabel: 'WAV',
@@ -135,7 +143,7 @@ export const SUPPORTED_PACKAGED_ASSET_EXTENSIONS = new Set(
 );
 
 export const ACCEPTED_ASSET_INPUT_EXTENSIONS =
-  '.glb,.gltf,.obj,.woa3d,.png,.jpg,.jpeg,.wav,.ogg,.mp3';
+  '.glb,.gltf,.obj,.woa3d,.png,.jpg,.jpeg,.webp,.wav,.ogg,.mp3';
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -346,74 +354,79 @@ const VALID_ASSET_MOD_CATEGORY_SET = new Set<string>(ASSET_MOD_CATEGORIES);
 const VALID_COLLISION_SHAPES = new Set(['none', 'box', 'sphere', 'capsule']);
 
 const ASSET_MOD_CATEGORY_ALIASES: Record<string, AssetModCategory> = {
-  weapon: 'Weapon',
-  weapons: 'Weapon',
-  sword: 'Weapon',
-  blade: 'Weapon',
-  axe: 'Weapon',
-  bow: 'Weapon',
-  staff: 'Weapon',
-  item: 'Item',
-  items: 'Item',
-  armor: 'Item',
-  equipment: 'Item',
-  consumable: 'Item',
-  material: 'Item',
-  quest_item: 'Item',
-  resource: 'Item',
-  resources: 'Item',
-  character: 'Character',
-  characters: 'Character',
-  player: 'Character',
-  npc: 'NPC',
-  npcs: 'NPC',
-  quest_giver: 'NPC',
-  merchant: 'NPC',
-  animal: 'Animal',
-  animals: 'Animal',
-  companion: 'Animal',
-  mount: 'Animal',
-  monster: 'Monster',
-  monsters: 'Monster',
-  creature: 'Monster',
-  creatures: 'Monster',
-  entity: 'Monster',
-  entities: 'Monster',
-  boss: 'Monster',
-  enemy: 'Monster',
-  building: 'Building',
-  buildings: 'Building',
-  structure: 'Building',
-  structures: 'Building',
-  block: 'Building',
-  blocks: 'Building',
-  decoration: 'Decoration',
-  decorations: 'Decoration',
-  prop: 'Decoration',
-  props: 'Decoration',
-  world_object: 'Decoration',
-  world_objects: 'Decoration',
-  biome: 'Decoration',
-  biomes: 'Decoration',
+  weapon: 'weapons',
+  weapons: 'weapons',
+  sword: 'weapons',
+  blade: 'weapons',
+  axe: 'weapons',
+  bow: 'weapons',
+  staff: 'weapons',
+  item: 'items',
+  items: 'items',
+  misc: 'items',
+  armor: 'armor',
+  armors: 'armor',
+  equipment: 'armor',
+  tool: 'tools',
+  tools: 'tools',
+  consumable: 'consumables',
+  consumables: 'consumables',
+  resource: 'resources',
+  resources: 'resources',
+  material: 'resources',
+  quest_item: 'items',
+  character: 'characters',
+  characters: 'characters',
+  player: 'characters',
+  npc: 'npcs',
+  npcs: 'npcs',
+  quest_giver: 'npcs',
+  merchant: 'npcs',
+  animal: 'animals',
+  animals: 'animals',
+  companion: 'animals',
+  mount: 'animals',
+  creature: 'creatures',
+  creatures: 'creatures',
+  entity: 'creatures',
+  entities: 'creatures',
+  monster: 'monsters',
+  monsters: 'monsters',
+  boss: 'monsters',
+  enemy: 'monsters',
+  building: 'buildings',
+  buildings: 'buildings',
+  structure: 'structures',
+  structures: 'structures',
+  block: 'blocks',
+  blocks: 'blocks',
+  decoration: 'decorations',
+  decorations: 'decorations',
+  prop: 'decorations',
+  props: 'decorations',
+  world_object: 'decorations',
+  world_objects: 'decorations',
+  biome: 'decorations',
+  biomes: 'decorations',
 };
 
 const PRESET_TO_ASSET_MOD_CATEGORY: Record<AssetPresetKind, AssetModCategory> = {
-  'relic-sword': 'Weapon',
-  'clockwork-sentinel': 'Monster',
-  'frontier-crate': 'Building',
-  'crystal-obelisk': 'Decoration',
-  'beacon-pedestal': 'Item',
+  'relic-sword': 'weapons',
+  'clockwork-sentinel': 'monsters',
+  'frontier-crate': 'decorations',
+  'crystal-obelisk': 'buildings',
+  'beacon-pedestal': 'items',
 };
 
 export function normalizeAssetModCategory(raw: unknown): AssetModCategory | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || isDisallowedGenericDataCategory(trimmed)) return null;
-  if (VALID_ASSET_MOD_CATEGORY_SET.has(trimmed)) {
-    return trimmed as AssetModCategory;
-  }
   const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
   if (normalized === 'data') return null;
+  if (VALID_ASSET_MOD_CATEGORY_SET.has(normalized)) {
+    return normalized as AssetModCategory;
+  }
   return ASSET_MOD_CATEGORY_ALIASES[normalized] ?? null;
 }
 
@@ -435,40 +448,52 @@ export function deriveAssetModCategoryFromContext(options: {
   }
 
   const modCats = options.modCategories ?? [];
-  if (modCats.includes('Weapons')) return 'Weapon';
-  if (modCats.includes('Entities')) return 'Monster';
-  if (modCats.includes('Blocks')) return 'Building';
-  if (modCats.includes('Biomes')) return 'Decoration';
-  if (modCats.includes('Items')) return 'Item';
+  if (modCats.includes('Weapons')) return 'weapons';
+  if (modCats.includes('Entities')) return 'monsters';
+  if (modCats.includes('Blocks')) return 'buildings';
+  if (modCats.includes('Biomes')) return 'decorations';
+  if (modCats.includes('Items')) return 'items';
 
-  return options.fallback ?? 'Item';
+  return options.fallback ?? 'items';
 }
 
 export function getExpectedAssetCategoriesForContentKind(
-  kind: ContentKind | CanonicalContentType
+  kind: ContentKind | CanonicalContentType | string
 ): AssetModCategory[] {
-  switch (kind) {
-    case 'weapon':
-      return ['Weapon'];
+  const canonical = normalizeCanonicalContentType(kind);
+  switch (canonical) {
+    case 'weapons':
+      return ['weapons'];
     case 'armor':
-      return ['Item', 'Character', 'Weapon'];
-    case 'npc':
-    case 'character':
-      return ['NPC', 'Character'];
-    case 'monster':
-    case 'creature':
-    case 'animal':
-      return ['Monster', 'Animal'];
-    case 'building':
-    case 'structure':
-    case 'block':
-      return ['Building', 'Decoration'];
-    case 'world_object':
-    case 'biome':
-    case 'resource':
-      return ['Decoration', 'Building', 'Item'];
-    case 'item':
-      return ['Item', 'Weapon', 'Decoration'];
+      return ['armor', 'items'];
+    case 'tools':
+      return ['tools', 'items'];
+    case 'consumables':
+      return ['consumables', 'items'];
+    case 'resources':
+      return ['resources', 'items'];
+    case 'npcs':
+      return ['npcs', 'characters'];
+    case 'characters':
+      return ['characters', 'npcs'];
+    case 'monsters':
+      return ['monsters', 'creatures'];
+    case 'creatures':
+      return ['creatures', 'monsters', 'animals'];
+    case 'animals':
+      return ['animals', 'creatures'];
+    case 'buildings':
+      return ['buildings'];
+    case 'structures':
+      return ['structures'];
+    case 'decorations':
+      return ['decorations'];
+    case 'blocks':
+      return ['blocks'];
+    case 'biomes':
+      return ['decorations', 'blocks'];
+    case 'items':
+      return ['items', 'tools', 'consumables', 'resources'];
     default:
       return [...ASSET_MOD_CATEGORIES];
   }
@@ -479,52 +504,15 @@ export function getExpectedAssetCategoriesForRegistryCategory(
 ): AssetModCategory[] | null {
   if (typeof rawCategory !== 'string' || !rawCategory.trim()) return null;
   if (isDisallowedGenericDataCategory(rawCategory)) return null;
-  const key = rawCategory.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  switch (key) {
-    case 'weapon':
-    case 'weapons':
-      return ['Weapon'];
-    case 'armor':
-      return ['Item', 'Character', 'Weapon'];
-    case 'npc':
-    case 'npcs':
-    case 'character':
-    case 'characters':
-      return ['NPC', 'Character'];
-    case 'monster':
-    case 'monsters':
-    case 'creature':
-    case 'creatures':
-    case 'entities':
-    case 'entity':
-      return ['Monster', 'Animal', 'NPC', 'Character'];
-    case 'animal':
-    case 'animals':
-      return ['Animal', 'Monster'];
-    case 'building':
-    case 'buildings':
-    case 'structure':
-    case 'structures':
-    case 'blocks':
-    case 'block':
-      return ['Building', 'Decoration'];
-    case 'world_object':
-    case 'world_objects':
-    case 'decoration':
-    case 'decorations':
-    case 'biomes':
-    case 'biome':
-    case 'resource':
-    case 'resources':
-      return ['Decoration', 'Building', 'Item'];
-    case 'item':
-    case 'items':
-      return ['Item', 'Weapon', 'Decoration'];
-    default: {
-      const norm = normalizeAssetModCategory(rawCategory);
-      return norm ? [norm] : null;
+  const canonical = normalizeCanonicalContentType(rawCategory);
+  if (canonical) {
+    const expected = getExpectedAssetCategoriesForContentKind(canonical);
+    if (expected.length < ASSET_MOD_CATEGORIES.length) {
+      return expected;
     }
   }
+  const norm = normalizeAssetModCategory(rawCategory);
+  return norm ? [norm] : null;
 }
 
 const DEFAULT_WOA3D_TRANSFORM: AssetTransform = {
@@ -572,15 +560,22 @@ export interface ParsedWoa3dAsset {
   type: '3d-model';
   category: '3d-model';
   contentType?: CanonicalContentType | string;
+  supportedContentReferences?: CanonicalContentType[];
   ownerId?: string;
   ownerIds?: string[];
   preset: AssetPresetKind;
   rawPreset: string;
   modCategory: AssetModCategory;
   pivotMode: PivotMode;
+  origin?: PivotMode;
   collision: AssetCollisionConfig;
   transform: AssetTransform;
   material: AssetMaterialConfig;
+  materials?: string[];
+  textures?: string[];
+  animations?: string[];
+  lod?: { levels: number; distances?: number[] };
+  physics?: { enabled: boolean; mass?: number; static?: boolean };
   triangleEstimate: number;
   sceneState?: ModAsset['sceneState'];
   locked?: boolean;
@@ -601,14 +596,23 @@ const KNOWN_WOA3D_KEYS = new Set([
   'type',
   'category',
   'contentType',
+  'supportedContentReferences',
   'ownerId',
   'ownerIds',
   'preset',
   'modCategory',
   'pivotMode',
+  'origin',
+  'scale',
+  'rotation',
   'collision',
   'transform',
   'material',
+  'materials',
+  'textures',
+  'animations',
+  'lod',
+  'physics',
   'triangleEstimate',
   'sceneState',
   'locked',
@@ -898,6 +902,45 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
       )
     : undefined;
 
+  const parsedSupportedRefs = Array.isArray(obj.supportedContentReferences)
+    ? Array.from(
+        new Set(
+          obj.supportedContentReferences
+            .map((r) => normalizeCanonicalContentType(r))
+            .filter((r): r is CanonicalContentType => r !== null)
+        )
+      )
+    : undefined;
+  const parsedMaterialsList = Array.isArray(obj.materials)
+    ? Array.from(
+        new Set(
+          obj.materials.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim())
+        )
+      )
+    : undefined;
+  const parsedTexturesList = Array.isArray(obj.textures)
+    ? Array.from(
+        new Set(
+          obj.textures.filter((tx): tx is string => typeof tx === 'string' && tx.trim().length > 0).map((tx) => tx.trim())
+        )
+      )
+    : undefined;
+  const parsedAnimationsList = Array.isArray(obj.animations)
+    ? Array.from(
+        new Set(
+          obj.animations.filter((an): an is string => typeof an === 'string' && an.trim().length > 0).map((an) => an.trim())
+        )
+      )
+    : undefined;
+  const parsedLod =
+    obj.lod && typeof obj.lod === 'object' && !Array.isArray(obj.lod)
+      ? (stripPrototypePollution(obj.lod) as ParsedWoa3dAsset['lod'])
+      : undefined;
+  const parsedPhysics =
+    obj.physics && typeof obj.physics === 'object' && !Array.isArray(obj.physics)
+      ? (stripPrototypePollution(obj.physics) as ParsedWoa3dAsset['physics'])
+      : undefined;
+
   return {
     ...(resolvedSchema ? { $schema: resolvedSchema } : {}),
     ...(resolvedSchemaVersion !== undefined ? { schemaVersion: resolvedSchemaVersion } : {}),
@@ -909,15 +952,24 @@ export function parseAndValidateWoa3dContent(rawText: string): ParsedWoa3dAsset 
     type: '3d-model',
     category: '3d-model',
     ...(resolvedContentType ? { contentType: resolvedContentType } : {}),
+    ...(parsedSupportedRefs && parsedSupportedRefs.length > 0
+      ? { supportedContentReferences: parsedSupportedRefs }
+      : {}),
     ...(parsedOwnerId ? { ownerId: parsedOwnerId } : {}),
     ...(parsedOwnerIds && parsedOwnerIds.length > 0 ? { ownerIds: parsedOwnerIds } : {}),
     preset,
     rawPreset,
     modCategory,
     pivotMode,
+    origin: pivotMode,
     collision,
     transform,
     material,
+    ...(parsedMaterialsList && parsedMaterialsList.length > 0 ? { materials: parsedMaterialsList } : {}),
+    ...(parsedTexturesList && parsedTexturesList.length > 0 ? { textures: parsedTexturesList } : {}),
+    ...(parsedAnimationsList && parsedAnimationsList.length > 0 ? { animations: parsedAnimationsList } : {}),
+    ...(parsedLod ? { lod: parsedLod } : {}),
+    ...(parsedPhysics ? { physics: parsedPhysics } : {}),
     triangleEstimate: WOA3D_TRIANGLE_BY_PRESET[preset] ?? 1180,
     ...(obj.sceneState && typeof obj.sceneState === 'object' && !Array.isArray(obj.sceneState)
       ? { sceneState: stripPrototypePollution(obj.sceneState) as ModAsset['sceneState'] }
@@ -944,6 +996,12 @@ export function serializeWoa3dAsset(
         | 'name'
         | 'path'
         | 'contentType'
+        | 'supportedContentReferences'
+        | 'materials'
+        | 'textures'
+        | 'animations'
+        | 'lod'
+        | 'physics'
         | 'sceneState'
         | 'locked'
         | 'hidden'
@@ -972,12 +1030,44 @@ export function serializeWoa3dAsset(
   const resolvedContentType =
     normalizeCanonicalContentType(asset.contentType) ??
     normalizeCanonicalContentType(resolvedModCategory) ??
-    'model';
+    'models_3d';
+  const supportedContentReferences =
+    asset.supportedContentReferences && asset.supportedContentReferences.length > 0
+      ? Array.from(
+          new Set(
+            asset.supportedContentReferences
+              .map((r) => normalizeCanonicalContentType(r))
+              .filter((r): r is CanonicalContentType => r !== null)
+          )
+        )
+      : [resolvedContentType];
   const ownerIds =
     asset.ownerIds && asset.ownerIds.length > 0
       ? Array.from(new Set(asset.ownerIds.filter((id) => id.trim().length > 0)))
       : undefined;
   const resolvedOwnerId = asset.ownerId?.trim() || ownerIds?.[0];
+  const sceneTextures: string[] = [];
+  if (asset.sceneState?.nodeSnapshots) {
+    Object.values(asset.sceneState.nodeSnapshots).forEach((snap) => {
+      const ov = snap.materialOverride;
+      if (!ov) return;
+      for (const ref of [ov.textureAssetId, ov.normalTextureAssetId, ov.aoTextureAssetId]) {
+        if (typeof ref === 'string' && ref.trim().startsWith('assets/')) {
+          sceneTextures.push(ref.trim());
+        }
+      }
+    });
+  }
+  const textures = Array.from(
+    new Set([...(asset.textures ?? []), ...sceneTextures].filter((tPath) => tPath.trim().length > 0))
+  );
+  const materials = Array.from(
+    new Set((asset.materials ?? []).filter((m) => m.trim().length > 0))
+  );
+  const animations = Array.from(
+    new Set((asset.animations ?? []).filter((an) => an.trim().length > 0))
+  );
+  const resolvedPivot = asset.pivotMode ?? 'bottom-center';
 
   const safeExt =
     asset.extensions && typeof asset.extensions === 'object'
@@ -997,14 +1087,23 @@ export function serializeWoa3dAsset(
       type: '3d-model',
       category: '3d-model',
       contentType: resolvedContentType,
+      modCategory: resolvedModCategory,
+      supportedContentReferences,
       ...(resolvedOwnerId ? { ownerId: resolvedOwnerId } : {}),
       ...(ownerIds && ownerIds.length > 0 ? { ownerIds } : {}),
       preset: asset.preset ?? 'beacon-pedestal',
-      modCategory: resolvedModCategory,
-      pivotMode: asset.pivotMode ?? 'bottom-center',
+      pivotMode: resolvedPivot,
+      origin: resolvedPivot,
+      scale: asset.transform.scale,
+      rotation: asset.transform.rotation,
       collision: asset.collision ?? DEFAULT_WOA3D_COLLISION,
       transform: asset.transform,
       material: asset.material,
+      materials,
+      textures,
+      animations,
+      ...(asset.lod ? { lod: asset.lod } : {}),
+      ...(asset.physics ? { physics: asset.physics } : {}),
       ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
       ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
       ...(asset.hidden !== undefined ? { hidden: asset.hidden } : {}),
@@ -1181,6 +1280,7 @@ export async function inspect3DBuffer(
 }
 
 function parseImageDimensionsFromHeader(bytes: Uint8Array): { width: number; height: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // PNG signature + IHDR width/height (big-endian uint32 at offsets 16 and 20)
   if (
     bytes.byteLength >= 24 &&
@@ -1193,7 +1293,6 @@ function parseImageDimensionsFromHeader(bytes: Uint8Array): { width: number; hei
     bytes[14] === 0x44 &&
     bytes[15] === 0x52
   ) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     return {
       width: view.getUint32(16, false),
       height: view.getUint32(20, false),
@@ -1206,11 +1305,59 @@ function parseImageDimensionsFromHeader(bytes: Uint8Array): { width: number; hei
     bytes[1] === 0x49 &&
     bytes[2] === 0x46
   ) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     return {
       width: view.getUint16(6, true),
       height: view.getUint16(8, true),
     };
+  }
+  // RIFF WEBP (VP8X / VP8L / VP8 )
+  if (
+    bytes.byteLength >= 30 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X' && bytes.byteLength >= 30) {
+      const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return { width: w, height: h };
+    }
+    if (chunk === 'VP8L' && bytes.byteLength >= 25 && bytes[20] === 0x2f) {
+      const bits = view.getUint32(21, true);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >> 14) & 0x3fff) + 1;
+      return { width: w, height: h };
+    }
+    if (chunk === 'VP8 ' && bytes.byteLength >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      return {
+        width: view.getUint16(26, true) & 0x3fff,
+        height: view.getUint16(28, true) & 0x3fff,
+      };
+    }
+  }
+  // JPEG SOF0..SOF3
+  if (bytes.byteLength >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < bytes.byteLength) {
+      if (bytes[offset] !== 0xff) break;
+      const marker = bytes[offset + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        return {
+          height: view.getUint16(offset + 5, false),
+          width: view.getUint16(offset + 7, false),
+        };
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLen = view.getUint16(offset + 2, false);
+      if (segLen < 2) break;
+      offset += 2 + segLen;
+    }
   }
   return { width: 0, height: 0 };
 }
@@ -1367,10 +1514,10 @@ export async function importLocalAssetFile(
     const resolvedName = replaceAsset?.name ?? parsedWoa3d.name ?? displayName;
     const resolvedModCat = replaceAsset?.modCategory ?? parsedWoa3d.modCategory;
     const resolvedContentType =
-      replaceAsset?.contentType ??
+      normalizeCanonicalContentType(replaceAsset?.contentType) ??
       normalizeCanonicalContentType(parsedWoa3d.contentType) ??
       normalizeCanonicalContentType(resolvedModCat) ??
-      'model';
+      'models_3d';
     const serialized = serializeWoa3dAsset({
       $schema:
         parsedWoa3d.$schema ??
@@ -1383,6 +1530,12 @@ export async function importLocalAssetFile(
       preset: parsedWoa3d.preset,
       contentType: resolvedContentType,
       modCategory: resolvedModCat,
+      supportedContentReferences: parsedWoa3d.supportedContentReferences,
+      materials: parsedWoa3d.materials,
+      textures: parsedWoa3d.textures,
+      animations: parsedWoa3d.animations,
+      lod: parsedWoa3d.lod,
+      physics: parsedWoa3d.physics,
       ownerId: parsedWoa3d.ownerId,
       ownerIds: parsedWoa3d.ownerIds,
       pivotMode: replaceAsset?.pivotMode ?? parsedWoa3d.pivotMode,
@@ -1405,6 +1558,14 @@ export async function importLocalAssetFile(
       type: '3d-model',
       contentType: resolvedContentType,
       modCategory: resolvedModCat,
+      ...(parsedWoa3d.supportedContentReferences
+        ? { supportedContentReferences: parsedWoa3d.supportedContentReferences }
+        : {}),
+      ...(parsedWoa3d.materials ? { materials: parsedWoa3d.materials } : {}),
+      ...(parsedWoa3d.textures ? { textures: parsedWoa3d.textures } : {}),
+      ...(parsedWoa3d.animations ? { animations: parsedWoa3d.animations } : {}),
+      ...(parsedWoa3d.lod ? { lod: parsedWoa3d.lod } : {}),
+      ...(parsedWoa3d.physics ? { physics: parsedWoa3d.physics } : {}),
       preset: parsedWoa3d.preset,
       originalFileName: file.name,
       isImported: false,
@@ -1486,12 +1647,20 @@ export async function importLocalAssetFile(
     durationSeconds = await inspectAudioBlob(blob);
   }
 
+  const fallbackBinaryContentType: CanonicalContentType =
+    spec.category === '3d-model'
+      ? 'models_3d'
+      : spec.category === 'audio'
+        ? 'sounds'
+        : 'textures';
+
   const asset: ModAsset = {
     id: assetId,
     name: displayName,
     path: targetPath,
     type: spec.category,
-    modCategory: replaceAsset?.modCategory ?? 'Item',
+    contentType: replaceAsset?.contentType ?? fallbackBinaryContentType,
+    ...(replaceAsset?.modCategory ? { modCategory: replaceAsset.modCategory } : {}),
     blobKey,
     mimeType,
     originalFileName: file.name,

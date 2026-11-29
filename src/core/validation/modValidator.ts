@@ -346,6 +346,17 @@ function validateTextureBytes(bytes: Uint8Array, ext: string): string | null {
     }
     return null;
   }
+  if (ext === 'webp') {
+    if (bytes.length < 12) {
+      return t('validator.textureTooSmall');
+    }
+    const isRiff = hasMagicBytes(bytes, [0x52, 0x49, 0x46, 0x46], 0);
+    const isWebp = hasMagicBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8);
+    if (!isRiff || !isWebp) {
+      return 'Invalid WebP signature: missing RIFF/WEBP header.';
+    }
+    return null;
+  }
   return t('validator.textureUnsupportedExt', { ext });
 }
 
@@ -740,16 +751,24 @@ export async function validateModProject(
     });
   }
 
-  const minGameVer = manifest.minGameVersion?.trim() ?? '';
+  const minGameVer =
+    (manifest.minimumGameVersion?.trim() || manifest.minGameVersion?.trim()) ?? '';
   if (minGameVer) {
     const minGameVerResult = validateSupportedGameVersion(minGameVer);
-    if (!minGameVerResult.valid) {
+    const parsedMinTuple = parseSemverTuple(minGameVer);
+    const parsedCurrTuple = parseSemverTuple(CURRENT_GAME_VERSION);
+    const exceedsCurrent =
+      parsedMinTuple !== null &&
+      parsedCurrTuple !== null &&
+      compareSemver(parsedMinTuple, parsedCurrTuple) > 0;
+    if (!minGameVerResult.valid || exceedsCurrent) {
       pushIssue('error', 'UNSUPPORTED_GAME_VERSION', 'manifest', {
         file: activeManifestFile,
         object: manifest.name || t('validator.obj.manifest'),
-        property: 'minGameVersion',
-        problem:
-          minGameVerResult.code === 'below_minimum'
+        property: manifest.minimumGameVersion?.trim() ? 'minimumGameVersion' : 'minGameVersion',
+        problem: exceedsCurrent
+          ? `Mod requires minimumGameVersion ${minGameVer}, which exceeds current World of Adventure version ${CURRENT_GAME_VERSION}.`
+          : minGameVerResult.code === 'below_minimum'
             ? t('validator.legacyGameVerProblem', {
                 version: minGameVer,
                 minGameVer: MIN_SUPPORTED_GAME_VERSION,
@@ -765,14 +784,18 @@ export async function validateModProject(
     }
   }
 
-  const maxGameVer = manifest.maxGameVersion?.trim() ?? '';
+  const maxGameVer =
+    (manifest.maximumGameVersion?.trim() || manifest.maxGameVersion?.trim()) ?? '';
   if (maxGameVer) {
-    const maxCheck = validateMaxGameVersion(maxGameVer, gameVer || minGameVer || MIN_SUPPORTED_GAME_VERSION);
+    const maxCheck = validateMaxGameVersion(
+      maxGameVer,
+      gameVer || minGameVer || MIN_SUPPORTED_GAME_VERSION
+    );
     if (!maxCheck.valid) {
       pushIssue('error', 'INVALID_MAX_GAME_VERSION', 'manifest', {
         file: activeManifestFile,
         object: manifest.name || t('validator.obj.manifest'),
-        property: 'maxGameVersion',
+        property: manifest.maximumGameVersion?.trim() ? 'maximumGameVersion' : 'maxGameVersion',
         problem: t('validator.invalidMaxGameVerProblem', {
           version: maxGameVer,
         }),
@@ -1208,7 +1231,7 @@ export async function validateModProject(
         problem: `${t('validator.unsupportedAssetFormatProblem', {
           format: extName,
           path: asset.path,
-        })} Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .wav, .ogg, .mp3.`,
+        })} Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .webp, .wav, .ogg, .mp3.`,
         suggestion: t('validator.unsupportedAssetFormatSuggestion'),
         targetType: 'asset',
         targetRef: asset.id,
@@ -1660,6 +1683,11 @@ export async function validateModProject(
     (manifest.dependencies ?? []).map((d) => d.modId.trim()).filter(Boolean)
   );
 
+  const referencedModelKindsByPath = new Map<
+    string,
+    Map<string, { file: string; objectLabel: string; property: string; targetRef: string }>
+  >();
+
   const checkAssetRef = (
     file: string,
     objectLabel: string,
@@ -1667,7 +1695,7 @@ export async function validateModProject(
     refValue: string,
     expectedType: '3d-model' | 'texture' | 'audio',
     targetRef: string,
-    expectedContentKind?: ContentKind | 'world_object'
+    expectedContentKind?: ContentKind | 'world_object' | string
   ) => {
     const trimmed = refValue.trim();
     if (!trimmed) return; // required check handled by validate*
@@ -1749,8 +1777,8 @@ export async function validateModProject(
         file,
         object: objectLabel,
         property,
-        problem: `Referenced asset "${matchedAsset.path}" has unsupported format "${getFileExtension(matchedAsset.path) || matchedAsset.format || 'unknown'}". Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .wav, .ogg, .mp3.`,
-        suggestion: 'Replace the asset with a supported format (.woa3d, .glb, .gltf, .obj, .png, .jpg, .wav, .ogg, .mp3).',
+        problem: `Referenced asset "${matchedAsset.path}" has unsupported format "${getFileExtension(matchedAsset.path) || matchedAsset.format || 'unknown'}". Supported formats: .woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .webp, .wav, .ogg, .mp3.`,
+        suggestion: 'Replace the asset with a supported format (.woa3d, .glb, .gltf, .obj, .png, .jpg, .jpeg, .webp, .wav, .ogg, .mp3).',
         targetType: 'content',
         targetRef,
       });
@@ -1778,6 +1806,17 @@ export async function validateModProject(
     }
 
     if (expectedType === '3d-model' && expectedContentKind) {
+      const canonicalRefKind =
+        normalizeCanonicalContentType(expectedContentKind) ?? String(expectedContentKind);
+      let kindMap = referencedModelKindsByPath.get(trimmed);
+      if (!kindMap) {
+        kindMap = new Map();
+        referencedModelKindsByPath.set(trimmed, kindMap);
+      }
+      if (!kindMap.has(canonicalRefKind)) {
+        kindMap.set(canonicalRefKind, { file, objectLabel, property, targetRef });
+      }
+
       const parsedWoa3d = parsedWoa3dByPath.get(trimmed);
       const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
       const modelContentType = parsedWoa3d?.contentType ?? matchedAsset?.contentType;
@@ -2400,6 +2439,97 @@ export async function validateModProject(
       );
     }
   });
+
+  // Validate model/icon/audio references in standalone canonical data files (e.g. data/structures.json, data/decorations.json)
+  const coreAndExtendedPaths = new Set<string>([
+    ...Object.values(CONTENT_FILE_PATHS),
+    ...Object.values(EXTENDED_CONFIG_FILE_PATHS),
+    ...Object.values(SDK_CONFIG_FILE_PATHS),
+  ]);
+  for (const file of files) {
+    if (file.type === 'folder' || !file.content?.trim()) continue;
+    const lowerPath = file.path.toLowerCase();
+    if (coreAndExtendedPaths.has(file.path) || coreAndExtendedPaths.has(lowerPath)) continue;
+    const semanticType = getSemanticContentTypeForFilePath(lowerPath);
+    if (!semanticType) continue;
+    try {
+      const parsed = JSON.parse(file.content) as { entries?: Array<Record<string, unknown>> };
+      if (!Array.isArray(parsed.entries)) continue;
+      parsed.entries.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const entryId = typeof entry.id === 'string' ? entry.id : `entry_${idx}`;
+        const entryName =
+          typeof entry.name === 'string' && entry.name.trim() ? entry.name : entryId;
+        const label = `${entryName} (${entryId})`;
+        const modelRef =
+          typeof entry.model === 'string'
+            ? entry.model
+            : typeof entry.modelAsset === 'string'
+              ? entry.modelAsset
+              : '';
+        if (modelRef.trim()) {
+          checkAssetRef(
+            file.path,
+            label,
+            typeof entry.model === 'string' ? 'model' : 'modelAsset',
+            modelRef,
+            '3d-model',
+            `${file.path}#${entryId}`,
+            semanticType
+          );
+        }
+        if (typeof entry.icon === 'string' && entry.icon.trim()) {
+          checkAssetRef(
+            file.path,
+            label,
+            'icon',
+            entry.icon,
+            'texture',
+            `${file.path}#${entryId}`
+          );
+        }
+        if (typeof entry.sound === 'string' && entry.sound.trim()) {
+          checkAssetRef(
+            file.path,
+            label,
+            'sound',
+            entry.sound,
+            'audio',
+            `${file.path}#${entryId}`
+          );
+        }
+      });
+    } catch {
+      // Malformed JSON already handled in step 2
+    }
+  }
+
+  // Detect any single 3D model referenced by multiple incompatible canonical content types (WOA3D_CATEGORY_MISMATCH)
+  for (const [modelPath, kindsMap] of referencedModelKindsByPath.entries()) {
+    const kinds = Array.from(kindsMap.keys());
+    if (kinds.length <= 1) continue;
+    let incompatiblePair: [string, string] | null = null;
+    for (let i = 0; i < kinds.length && !incompatiblePair; i++) {
+      for (let j = i + 1; j < kinds.length; j++) {
+        if (!areSemanticContentTypesCompatible(kinds[i], kinds[j])) {
+          incompatiblePair = [kinds[i], kinds[j]];
+          break;
+        }
+      }
+    }
+    if (incompatiblePair) {
+      const firstRef = kindsMap.get(incompatiblePair[0])!;
+      pushIssue('error', 'INVALID_ASSET_CATEGORY', 'models', {
+        file: firstRef.file,
+        object: firstRef.objectLabel,
+        property: firstRef.property,
+        problem: `WOA3D_CATEGORY_MISMATCH: Model "${modelPath}" is shared across incompatible content types (${kinds.join(', ')}).`,
+        suggestion: `Assign separate 3D model files for "${incompatiblePair[0]}" and "${incompatiblePair[1]}".`,
+        targetType: 'content',
+        targetRef: firstRef.targetRef,
+      });
+    }
+  }
 
   // Cross-content World Spawning checks (unique spawnId, quest/reference IDs, missing models, overlapping structures)
   const globalSpawnIds = new Map<string, { label: string; file: string; targetRef: string }>();
@@ -3309,14 +3439,20 @@ export async function validateModProject(
     });
   }
 
-  // Sort: errors first, then warnings
+  // Sort: errors first, then warnings, then info
+  const severityRank: Record<ValidationSeverity, number> = {
+    error: 0,
+    warning: 1,
+    info: 2,
+  };
   issues.sort((a, b) => {
-    if (a.severity !== b.severity) return a.severity === 'error' ? -1 : 1;
+    if (a.severity !== b.severity) return severityRank[a.severity] - severityRank[b.severity];
     return a.file.localeCompare(b.file);
   });
 
   const errorCount = issues.filter((i) => i.severity === 'error').length;
   const warningCount = issues.filter((i) => i.severity === 'warning').length;
+  const infoCount = issues.filter((i) => i.severity === 'info').length;
   const coreObjects = (Object.keys(CONTENT_KIND_LABELS) as ContentKind[]).reduce(
     (sum, kind) => {
       switch (kind) {
@@ -3380,6 +3516,7 @@ export async function validateModProject(
     durationMs: Math.max(8, Math.round(performance.now() - start)),
     errorCount,
     warningCount,
+    infoCount,
     canExport: errorCount === 0,
     requiresConfirmation: errorCount === 0 && warningCount > 0,
     issues,

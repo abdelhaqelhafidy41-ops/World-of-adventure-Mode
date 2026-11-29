@@ -1,4 +1,7 @@
-import { CURRENT_MOD_CONTENT_SCHEMA_VERSION } from '@/src/core/api/woaModApiSpec';
+import {
+  CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+  normalizeCanonicalContentType,
+} from '@/src/core/api/woaModApiSpec';
 import { serializeWoa3dAsset } from '@/src/core/assets/assetPipeline';
 import {
   createEmptyContentDatabase,
@@ -146,11 +149,14 @@ export function applyTemplateToProject(
     accentColor: string,
     triangles = 1200
   ): ModAsset => {
+    const resolvedContentType =
+      normalizeCanonicalContentType(modCategory) ?? 'models_3d';
     const asset: ModAsset = {
       id,
       name,
       path: `assets/models/${fileName}`,
       type: '3d-model',
+      contentType: resolvedContentType,
       modCategory,
       preset,
       format: 'WOA3D',
@@ -197,7 +203,7 @@ export function applyTemplateToProject(
       'Sunsteel Greatsword',
       'sunsteel_greatsword.woa3d',
       'relic-sword',
-      'Weapon',
+      'weapons',
       '#64748B',
       '#F59E0B',
       1420
@@ -291,7 +297,7 @@ export function applyTemplateToProject(
       'Archivist Lyra Model',
       'archivist_lyra.woa3d',
       'beacon-pedestal',
-      'NPC',
+      'npcs',
       '#3B4A62',
       '#F59E0B',
       1180
@@ -420,7 +426,7 @@ export function applyTemplateToProject(
       'Stone Watchpost',
       'stone_watchpost.woa3d',
       'frontier-crate',
-      'Building',
+      'buildings',
       '#64748B',
       '#38BDF8',
       940
@@ -540,7 +546,7 @@ export function applyTemplateToProject(
       'Watchpost Supply Chest Model',
       'watchpost_chest.woa3d',
       'frontier-crate',
-      'Decoration',
+      'decorations',
       '#7C5A3B',
       '#94A3B8',
       640
@@ -573,7 +579,7 @@ export function applyTemplateToProject(
       'Frostspire Sentinel',
       'frostspire_sentinel.woa3d',
       'clockwork-sentinel',
-      'Monster',
+      'monsters',
       '#475569',
       '#38BDF8',
       2140
@@ -655,7 +661,7 @@ export function applyTemplateToProject(
       'Vanguard Armor Set',
       'vanguard_armor.woa3d',
       'beacon-pedestal',
-      'Character',
+      'armor',
       '#1E293B',
       '#10B981',
       1480
@@ -731,7 +737,7 @@ export function applyTemplateToProject(
       'Outpost Quartermaster',
       'outpost_quartermaster.woa3d',
       'beacon-pedestal',
-      'NPC',
+      'npcs',
       '#475569',
       '#38BDF8',
       1240
@@ -937,7 +943,7 @@ export function applyTemplateToProject(
       'Aetherfang Saber',
       'aetherfang_saber.woa3d',
       'relic-sword',
-      'Weapon',
+      'weapons',
       '#334155',
       '#38BDF8',
       1520
@@ -947,7 +953,7 @@ export function applyTemplateToProject(
       'Signal Beacon Tower',
       'signal_beacon_tower.woa3d',
       'beacon-pedestal',
-      'Building',
+      'buildings',
       '#475569',
       '#F59E0B',
       1120
@@ -957,7 +963,7 @@ export function applyTemplateToProject(
       'Ironbound Stalker',
       'ironbound_stalker.woa3d',
       'clockwork-sentinel',
-      'Monster',
+      'monsters',
       '#3F3F46',
       '#EF4444',
       1890
@@ -967,7 +973,7 @@ export function applyTemplateToProject(
       'Captain Soren Model',
       'captain_soren.woa3d',
       'beacon-pedestal',
-      'NPC',
+      'npcs',
       '#3B4A62',
       '#F59E0B',
       1180

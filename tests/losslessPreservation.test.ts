@@ -255,7 +255,7 @@ test('Final Acceptance Lossless Round-Trip: 3D sceneState PBR + node textures, p
 
   const glbWithScene: ModAsset = {
     ...glbImport.asset,
-    modCategory: 'Weapon',
+    modCategory: 'weapons',
     collection: 'PrimaryWeapons',
     pivotMode: 'center',
     transform: {
@@ -718,32 +718,32 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
     name: 'Aetherfang Saber',
     path: 'assets/models/aetherfang_saber.woa3d',
     preset: 'relic-sword',
-    modCategory: 'Weapon',
-    contentType: 'weapon',
+    modCategory: 'weapons',
+    contentType: 'weapons',
   });
   const npcModel = createSemanticWoa3d({
     id: 'asset_captain_soren',
     name: 'Captain Soren',
     path: 'assets/models/captain_soren.woa3d',
     preset: 'clockwork-sentinel',
-    modCategory: 'NPC',
-    contentType: 'npc',
+    modCategory: 'npcs',
+    contentType: 'npcs',
   });
   const monsterModel = createSemanticWoa3d({
     id: 'asset_ironbound_stalker',
     name: 'Ironbound Stalker',
     path: 'assets/models/ironbound_stalker.woa3d',
     preset: 'clockwork-sentinel',
-    modCategory: 'Monster',
-    contentType: 'monster',
+    modCategory: 'monsters',
+    contentType: 'monsters',
   });
   const buildingModel = createSemanticWoa3d({
     id: 'asset_signal_beacon_tower',
     name: 'Signal Beacon Tower',
     path: 'assets/models/signal_beacon_tower.woa3d',
     preset: 'beacon-pedestal',
-    modCategory: 'Building',
-    contentType: 'building',
+    modCategory: 'buildings',
+    contentType: 'buildings',
   });
 
   // Textures & Audio
@@ -1018,10 +1018,10 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
     assert.equal(parsed.ownerId, expectedOwnerId);
     assert.ok(parsed.ownerIds?.includes(expectedOwnerId));
   };
-  await checkModelMetadata(saberModel.asset.path, 'Weapon', 'weapon', saberWeapon.id);
-  await checkModelMetadata(npcModel.asset.path, 'NPC', 'npc', captainSoren.id);
-  await checkModelMetadata(monsterModel.asset.path, 'Monster', 'monster', stalkerMonster.id);
-  await checkModelMetadata(buildingModel.asset.path, 'Building', 'building', beaconTower.id);
+  await checkModelMetadata(saberModel.asset.path, 'weapons', 'weapons', saberWeapon.id);
+  await checkModelMetadata(npcModel.asset.path, 'npcs', 'npcs', captainSoren.id);
+  await checkModelMetadata(monsterModel.asset.path, 'monsters', 'monsters', stalkerMonster.id);
+  await checkModelMetadata(buildingModel.asset.path, 'buildings', 'buildings', beaconTower.id);
 
   const assetsManifest = JSON.parse(await zip.file('data/assets.json')!.async('string')) as {
     assets: Array<{ path: string; assetType?: string; contentType?: string; ownerId?: string }>;
@@ -1036,8 +1036,8 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
     entries: Array<{ id: string; contentType?: string; spawn?: { enabled: boolean; position?: { x: number; y: number; z: number } } }>;
   };
   assert.equal(weaponJson.recordType, 'content_collection');
-  assert.equal(weaponJson.contentType, 'weapon');
-  assert.equal(weaponJson.entries[0].contentType, 'weapon');
+  assert.equal(weaponJson.contentType, 'weapons');
+  assert.equal(weaponJson.entries[0].contentType, 'weapons');
   assert.equal(weaponJson.entries[0].spawn?.enabled, true);
   assert.deepEqual(weaponJson.entries[0].spawn?.position, { x: 2, y: 6, z: 3 });
 

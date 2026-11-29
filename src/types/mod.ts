@@ -14,24 +14,38 @@ export type ModCategory =
   | 'UI';
 
 export type AssetModCategory =
-  | 'Weapon'
-  | 'Item'
-  | 'Character'
-  | 'NPC'
-  | 'Animal'
-  | 'Monster'
-  | 'Building'
-  | 'Decoration';
+  | 'items'
+  | 'weapons'
+  | 'armor'
+  | 'tools'
+  | 'consumables'
+  | 'resources'
+  | 'characters'
+  | 'npcs'
+  | 'animals'
+  | 'creatures'
+  | 'monsters'
+  | 'buildings'
+  | 'structures'
+  | 'decorations'
+  | 'blocks';
 
 export const ASSET_MOD_CATEGORIES: AssetModCategory[] = [
-  'Weapon',
-  'Item',
-  'Character',
-  'NPC',
-  'Animal',
-  'Monster',
-  'Building',
-  'Decoration',
+  'items',
+  'weapons',
+  'armor',
+  'tools',
+  'consumables',
+  'resources',
+  'characters',
+  'npcs',
+  'animals',
+  'creatures',
+  'monsters',
+  'buildings',
+  'structures',
+  'decorations',
+  'blocks',
 ];
 
 export type TargetPlatform = 'universal' | 'windows' | 'android';
@@ -235,6 +249,7 @@ export interface ModAsset {
   type: '3d-model' | 'texture' | 'audio' | 'data';
   contentType?: CanonicalContentType;
   modCategory?: AssetModCategory;
+  supportedContentReferences?: CanonicalContentType[];
   preset?: AssetPresetKind;
   blobKey?: string;
   mimeType?: string;
@@ -247,10 +262,22 @@ export interface ModAsset {
   resolution?: { width: number; height: number };
   durationSeconds?: number;
   extractedMaterials?: ExtractedMaterialInfo[];
+  materials?: string[];
+  textures?: string[];
+  animations?: string[];
   pivotMode?: PivotMode;
   collision?: AssetCollisionConfig;
   transform: AssetTransform;
   material: AssetMaterialConfig;
+  lod?: {
+    levels: number;
+    distances?: number[];
+  };
+  physics?: {
+    enabled: boolean;
+    mass?: number;
+    static?: boolean;
+  };
   locked?: boolean;
   hidden?: boolean;
   collection?: string;
@@ -317,11 +344,16 @@ export interface ModCompatibilityInfo {
   modApiVersion: string;
   minModApiVersion?: string;
   packageFormatVersion: number;
+  schemaVersion?: number;
   compatiblePackageFormats: number[];
+  gameVersion?: string;
   currentGameVersion?: string;
+  minSupportedGameVersion?: string;
   supportedGameVersion: string;
   minGameVersion: string;
   maxGameVersion?: string;
+  minimumGameVersion?: string;
+  maximumGameVersion?: string;
   maxGameVersionExclusive?: string;
   compatibilityRange?: GameVersionRangeSpec;
   requiredCapabilities?: string[];
@@ -366,8 +398,13 @@ export interface ModManifest {
     description?: LocalizedTextMap;
   };
   supportedGameVersion: string;
+  gameVersion?: string;
   minGameVersion?: string;
   maxGameVersion?: string;
+  minimumGameVersion?: string;
+  maximumGameVersion?: string;
+  minSupportedGameVersion?: string;
+  schemaVersion?: number;
   modApiVersion?: string;
   minModApiVersion?: string;
   requiredCapabilities?: string[];
@@ -424,7 +461,7 @@ export interface ConsoleEntry {
   message: string;
 }
 
-export type ValidationSeverity = 'error' | 'warning';
+export type ValidationSeverity = 'error' | 'warning' | 'info';
 
 export type ValidationCategory =
   | 'manifest'
@@ -464,6 +501,7 @@ export interface ModValidationReport {
   durationMs: number;
   errorCount: number;
   warningCount: number;
+  infoCount?: number;
   canExport: boolean;
   requiresConfirmation: boolean;
   issues: ValidationIssue[];
@@ -527,6 +565,7 @@ export interface WoamodAssetManifestEntry {
   assetType?: 'model3d' | 'texture' | 'audio';
   contentType?: CanonicalContentType | string;
   modCategory?: AssetModCategory;
+  supportedContentReferences?: CanonicalContentType[];
   ownerId?: string;
   ownerIds?: string[];
   preset?: AssetPresetKind;
@@ -543,11 +582,23 @@ export interface WoamodAssetManifestEntry {
   resolution?: { width: number; height: number };
   durationSeconds?: number;
   triangleEstimate?: number;
+  materials?: string[];
+  textures?: string[];
+  animations?: string[];
   pivotMode?: PivotMode;
   collision?: AssetCollisionConfig;
   transform?: AssetTransform;
   material?: AssetMaterialConfig;
   extractedMaterials?: ExtractedMaterialInfo[];
+  lod?: {
+    levels: number;
+    distances?: number[];
+  };
+  physics?: {
+    enabled: boolean;
+    mass?: number;
+    static?: boolean;
+  };
   sceneState?: SceneEditorState;
   locked?: boolean;
   hidden?: boolean;

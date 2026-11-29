@@ -67,10 +67,13 @@ import {
 import { validateModProject } from '../src/core/validation/modValidator';
 import {
   cloneSpawnConfig,
+  createDefaultAnimation,
   createDefaultArmor,
+  createDefaultAudioCue,
   createDefaultBuilding,
   createDefaultDialogueTree,
   createDefaultItem,
+  createDefaultMaterial,
   createDefaultModEvent,
   createDefaultMonster,
   createDefaultNpc,
@@ -134,6 +137,7 @@ import {
 } from '../src/core/version';
 import { en } from '../src/i18n/locales/en';
 import { ar } from '../src/i18n/locales/ar';
+import type { ModAsset, ModFileNode, ModProject } from '../src/types/mod';
 
 test('single version source matches version.json, package.json, and Android build.gradle', () => {
   const rootDir = process.cwd();
@@ -575,7 +579,7 @@ test('general .woa3d classification, serialization, import, and category/content
     serializeWoa3dAsset({
       format: 'WOA3D',
       preset: 'beacon-pedestal',
-      modCategory: 'Item',
+      modCategory: 'items',
       pivotMode: 'bottom-center',
       collision: { shape: 'box', scale: 1, offsetY: 0 },
       transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
@@ -1118,19 +1122,19 @@ test('Entities mod with assets/models/clockwork_sentinel.woa3d (v1 & v2) validat
 });
 
 test('WOA3D category derivation, legacy aliases, invalid category rejection, and content-vs-model cross-validation', async () => {
-  // Preset & category derivation never silently coerces clockwork-sentinel or Entities to Item
-  assert.equal(deriveAssetModCategoryFromContext({ preset: 'clockwork-sentinel' }), 'Monster');
-  assert.equal(deriveAssetModCategoryFromContext({ preset: 'relic-sword' }), 'Weapon');
-  assert.equal(deriveAssetModCategoryFromContext({ preset: 'frontier-crate' }), 'Building');
-  assert.equal(deriveAssetModCategoryFromContext({ preset: 'crystal-obelisk' }), 'Decoration');
-  assert.equal(deriveAssetModCategoryFromContext({ modCategories: ['Biomes'] }), 'Decoration');
+  // Preset & category derivation never silently coerces clockwork-sentinel or Entities to items
+  assert.equal(deriveAssetModCategoryFromContext({ preset: 'clockwork-sentinel' }), 'monsters');
+  assert.equal(deriveAssetModCategoryFromContext({ preset: 'relic-sword' }), 'weapons');
+  assert.equal(deriveAssetModCategoryFromContext({ preset: 'frontier-crate' }), 'decorations');
+  assert.equal(deriveAssetModCategoryFromContext({ preset: 'crystal-obelisk' }), 'buildings');
+  assert.equal(deriveAssetModCategoryFromContext({ modCategories: ['Biomes'] }), 'decorations');
 
-  // Legacy category alias mapping for backward compatibility
-  assert.equal(normalizeAssetModCategory('monster'), 'Monster');
-  assert.equal(normalizeAssetModCategory('creature'), 'Monster');
-  assert.equal(normalizeAssetModCategory('entity'), 'Monster');
-  assert.equal(normalizeAssetModCategory('prop'), 'Decoration');
-  assert.equal(normalizeAssetModCategory('npc'), 'NPC');
+  // Legacy category alias mapping for backward compatibility -> canonical lowercase plural
+  assert.equal(normalizeAssetModCategory('monster'), 'monsters');
+  assert.equal(normalizeAssetModCategory('creature'), 'creatures');
+  assert.equal(normalizeAssetModCategory('entity'), 'creatures');
+  assert.equal(normalizeAssetModCategory('prop'), 'decorations');
+  assert.equal(normalizeAssetModCategory('npc'), 'npcs');
   assert.equal(normalizeAssetModCategory('bogus_category'), null);
 
   // Unknown modCategory inside .woa3d throws wrong_category error
@@ -1150,51 +1154,51 @@ test('WOA3D category derivation, legacy aliases, invalid category rejection, and
   const inferredFromPreset = parseAndValidateWoa3dContent(
     JSON.stringify({ format: 'WOA3D', preset: 'clockwork-sentinel' })
   );
-  assert.equal(inferredFromPreset.modCategory, 'Monster');
+  assert.equal(inferredFromPreset.modCategory, 'monsters');
 
   const inferredFromAlias = parseAndValidateWoa3dContent(
     JSON.stringify({ format: 'WOA3D', preset: 'beacon-pedestal', modCategory: 'creature' })
   );
-  assert.equal(inferredFromAlias.modCategory, 'Monster');
+  assert.equal(inferredFromAlias.modCategory, 'creatures');
 
-  // Entities mod with clockwork_sentinel.woa3d defaults to Monster + schemaVersion 2
+  // Entities mod with clockwork_sentinel.woa3d defaults to monsters + schemaVersion 2
   const entityMod = createModProject({
     modId: 'com.test.sentinel_match',
     name: 'Sentinel Match Mod',
     version: '1.0.0',
     author: 'Tester',
-    description: 'Verifies Monster content + Monster clockwork_sentinel.woa3d passes validation.',
+    description: 'Verifies monsters content + monsters clockwork_sentinel.woa3d passes validation.',
     supportedGameVersion: '1.1.25',
     categories: ['Entities'],
     templateId: 'biome-creature',
   });
   const sentinelModel = entityMod.assets.find((a) => a.preset === 'clockwork-sentinel');
   assert.ok(sentinelModel);
-  assert.equal(sentinelModel.modCategory, 'Monster');
+  assert.equal(sentinelModel.modCategory, 'monsters');
   const sentinelNode = entityMod.files.find((f) => f.path === sentinelModel.path);
   assert.ok(sentinelNode?.content);
   const parsedSentinel = parseAndValidateWoa3dContent(sentinelNode.content);
-  assert.equal(parsedSentinel.modCategory, 'Monster');
+  assert.equal(parsedSentinel.modCategory, 'monsters');
   assert.equal(parsedSentinel.schemaVersion, 2);
 
-  // Matching Monster -> Monster .woa3d passes cleanly
+  // Matching monsters -> monsters .woa3d passes cleanly
   const matchingReport = await validateModProject(entityMod, [entityMod], 'universal');
   assert.equal(matchingReport.errorCount, 0, JSON.stringify(matchingReport.issues));
   assert.equal(APP_VERSION, '1.0.0');
 
-  // Mismatched Monster referencing an Item/Weapon .woa3d fails with INVALID_ASSET_CATEGORY
+  // Mismatched monster referencing a weapons .woa3d fails with INVALID_ASSET_CATEGORY
   const mismatchedMod = createModProject({
     modId: 'com.test.sentinel_mismatch',
     name: 'Sentinel Mismatch Mod',
     version: '1.0.0',
     author: 'Tester',
-    description: 'Verifies Monster referencing Weapon model fails validation.',
+    description: 'Verifies monster referencing weapons model fails validation.',
     supportedGameVersion: '1.1.25',
     categories: ['Entities'],
     templateId: 'biome-creature',
   });
   const targetModel = mismatchedMod.assets.find((a) => a.preset === 'clockwork-sentinel')!;
-  targetModel.modCategory = 'Weapon';
+  targetModel.modCategory = 'weapons';
   const targetNode = mismatchedMod.files.find((f) => f.path === targetModel.path)!;
   targetNode.content = serializeWoa3dAsset({ ...targetModel, schemaVersion: 2 });
 
@@ -1203,7 +1207,7 @@ test('WOA3D category derivation, legacy aliases, invalid category rejection, and
     mismatchReport.issues.some(
       (i) => i.severity === 'error' && i.code === 'INVALID_ASSET_CATEGORY'
     ),
-    `Expected INVALID_ASSET_CATEGORY for Monster->Weapon model mismatch, got ${JSON.stringify(mismatchReport.issues)}`
+    `Expected INVALID_ASSET_CATEGORY for monsters->weapons model mismatch, got ${JSON.stringify(mismatchReport.issues)}`
   );
 
   // All built-in mod templates scaffold and validate cleanly with 0 errors for 1.1.25
@@ -1254,10 +1258,10 @@ test('World Spawning supports exact decimal/negative coordinates, modes, behavio
   const findModel = (cat: string) =>
     project.assets.find((a) => a.type === '3d-model' && a.modCategory === cat) ??
     project.assets.find((a) => a.type === '3d-model');
-  const weaponModel = findModel('Weapon');
-  const npcModel = findModel('NPC');
-  const monsterModel = findModel('Monster');
-  const buildingModel = findModel('Building');
+  const weaponModel = findModel('weapons');
+  const npcModel = findModel('npcs');
+  const monsterModel = findModel('monsters');
+  const buildingModel = findModel('buildings');
   assert.ok(weaponModel);
   assert.ok(npcModel);
   assert.ok(monsterModel);
@@ -1901,7 +1905,7 @@ test('Events serialize to data/events.json, survive .woamod export/re-import, an
   assert.equal(manifestJson.registries.events, 'data/events.json');
   assert.equal(eventsJson.entries.length, 1);
   assert.equal(eventsJson.entries[0].id, ev.id);
-  assert.ok(registryJson.entries.some((e: { type: string; id: string }) => e.type === 'event' && e.id === ev.id));
+  assert.ok(registryJson.entries.some((e: { type: string; id: string }) => e.type === 'events' && e.id === ev.id));
   assert.equal(enJson.strings[`event.starter_sword_grant.name`], 'Starter Blade Blessing');
   assert.equal(arJson.strings[`event.starter_sword_grant.name`], 'بركة سيف البداية');
 
@@ -2050,7 +2054,7 @@ test('E2E Single Custom Weapon Mod: spawnConfig persists through save/reload, co
   const initialDb = resolveProjectContents(baseProject);
 
   const modelAsset =
-    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'Weapon') ??
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'weapons') ??
     baseProject.assets.find((a) => a.type === '3d-model');
   assert.ok(modelAsset, 'Weapon pack should include a 3D model asset');
 
@@ -2299,10 +2303,9 @@ test('Multi-entity generic world spawn export covers all supported types and exc
   const modId = baseProject.manifest.modId;
   const db = resolveProjectContents(baseProject);
 
-  const findModel = (cat: string) =>
+  const findModel = (cat: string, builtInFallback = 'woa:models/props/crate.glb') =>
     baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === cat)?.path ??
-    baseProject.assets.find((a) => a.type === '3d-model')?.path ??
-    'woa:models/crate.glb';
+    builtInFallback;
 
   const makeSpawn = (
     kind: 'item' | 'weapon' | 'armor' | 'npc' | 'monster' | 'building' | 'world_object',
@@ -2322,7 +2325,7 @@ test('Multi-entity generic world spawn export covers all supported types and exc
   const weapon = createDefaultWeapon(
     modId,
     new Set(),
-    findModel('Weapon'),
+    findModel('weapons'),
     'woa:icons/relic_gem',
     'woa:sfx/weapon_swing'
   );
@@ -2331,21 +2334,21 @@ test('Multi-entity generic world spawn export covers all supported types and exc
   const armor = createDefaultArmor(
     modId,
     new Set(),
-    findModel('Armor'),
+    findModel('armor'),
     'woa:icons/relic_gem'
   );
   armor.spawnConfig = makeSpawn('armor', 'spawn_armor_disabled', 30, false); // disabled -> should stay on armor, not compile to active spawns
 
-  const npc = createDefaultNpc(modId, new Set(), findModel('NPC'));
+  const npc = createDefaultNpc(modId, new Set(), findModel('npcs'));
   npc.spawnConfig = makeSpawn('npc', 'spawn_npc_active', 40, true);
 
-  const monster = createDefaultMonster(modId, new Set(), findModel('Monster'));
+  const monster = createDefaultMonster(modId, new Set(), findModel('monsters'));
   monster.spawnConfig = makeSpawn('monster', 'spawn_monster_active', 50, true);
 
-  const building = createDefaultBuilding(modId, new Set(), findModel('Building'));
+  const building = createDefaultBuilding(modId, new Set(), findModel('buildings'));
   building.spawnConfig = makeSpawn('building', 'spawn_building_active', 60, true);
 
-  const worldObject = createDefaultWorldObject(modId, new Set(), findModel('Building'));
+  const worldObject = createDefaultWorldObject(modId, new Set(), findModel('decorations'));
   worldObject.spawnConfig = makeSpawn('world_object', 'spawn_wobj_active', 70, true);
 
   const nextDb = {
@@ -2731,7 +2734,7 @@ test('FINAL ACCEPTANCE TEST MOD: Full Save -> Reload -> Export -> Inspect -> Imp
 
   // 2. Customize 3D Model (.woa3d) with transform, material, pivot, collision, sceneState
   const weaponModelAsset =
-    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'Weapon') ??
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'weapons') ??
     baseProject.assets.find((a) => a.type === '3d-model')!;
   assert.ok(weaponModelAsset);
   weaponModelAsset.transform = {
@@ -2769,7 +2772,7 @@ test('FINAL ACCEPTANCE TEST MOD: Full Save -> Reload -> Export -> Inspect -> Imp
   weaponModelNode.content = serializeWoa3dAsset(weaponModelAsset);
 
   const npcModelAsset =
-    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'NPC') ??
+    baseProject.assets.find((a) => a.type === '3d-model' && a.modCategory === 'npcs') ??
     weaponModelAsset;
 
   // 3. Author 1 Weapon (+ Spawn Location), 1 Item, 1 NPC, 1 Dialogue Tree, 1 Event (+ Condition + Reward), and Custom Properties
@@ -3324,6 +3327,402 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
   assert.equal(freshCompatJson.currentGameVersion, '1.1.26');
   assert.equal(freshCompatJson.maxGameVersionExclusive, '1.1.27');
   assert.deepEqual(freshCompatJson.compatibilityRange, freshModJson.compatibilityRange);
+});
+
+test('ARCHITECTURAL SUITE: canonical plural types across all 10 scenarios, WebP & rich .woa3d metadata, clean capabilities, legacy migration, and mismatch blockers', async () => {
+  const modId = 'com.test.arch_compliance_suite';
+  const now = new Date().toISOString();
+  const baseProject = createModProject({
+    modId,
+    name: 'Architectural Compliance Suite',
+    nameAr: 'اختبار التوافق المعماري الشامل',
+    version: '1.0.0',
+    author: 'QA Suite',
+    description: 'Verifies weapons, npcs, monsters, buildings, structures, decorations, items, WebP textures, events, spawns, and negative mismatch rejections.',
+    supportedGameVersion: DEFAULT_GAME_VERSION,
+    categories: ['Weapons', 'Items', 'Entities', 'Blocks', 'Biomes', 'Audio'],
+  });
+
+  // Minimal 30-byte lossless WebP (VP8L 1x1)
+  const webpBytes = new Uint8Array(30);
+  webpBytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  webpBytes.set([0x16, 0x00, 0x00, 0x00], 4);
+  webpBytes.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+  webpBytes.set([0x56, 0x50, 0x38, 0x4c], 12); // VP8L
+  webpBytes.set([0x0a, 0x00, 0x00, 0x00], 16);
+  webpBytes[20] = 0x2f;
+
+  const existingPaths = baseProject.files.map((f) => f.path);
+  const pngImport = await importLocalAssetFile(
+    modId,
+    new File([makeMinimalValidPngBuffer()], 'relic_icon.png', { type: 'image/png' }),
+    existingPaths
+  );
+  existingPaths.push(pngImport.fileNode.path);
+  const webpImport = await importLocalAssetFile(
+    modId,
+    new File([webpBytes.buffer], 'surface_albedo.webp', { type: 'image/webp' }),
+    existingPaths
+  );
+  existingPaths.push(webpImport.fileNode.path);
+  const wavImport = await importLocalAssetFile(
+    modId,
+    new File([makeMinimalValidWavBuffer()], 'relic_chime.wav', { type: 'audio/wav' }),
+    existingPaths
+  );
+  existingPaths.push(wavImport.fileNode.path);
+
+  const makeWoa3dPair = (
+    id: string,
+    name: string,
+    path: string,
+    modCategory: ModAsset['modCategory'],
+    preset: ModAsset['preset']
+  ): { asset: ModAsset; fileNode: ModFileNode } => {
+    const baseModel = baseProject.assets[0];
+    const asset: ModAsset = {
+      ...baseModel,
+      id,
+      name,
+      path,
+      format: 'woa3d',
+      type: '3d-model',
+      preset,
+      modCategory,
+      contentType: modCategory,
+      isImported: true,
+      supportedContentReferences: [modCategory!],
+      materials: [`${modId}:arch_mat`],
+      textures: [webpImport.asset.path, pngImport.asset.path],
+      animations: [`${modId}:arch_anim`],
+      lod: { levels: 2, distances: [0, 35] },
+      physics: { enabled: true, mass: 12, static: false },
+      updatedAt: now,
+    };
+    const fileNode: ModFileNode = {
+      id: `file_${id}`,
+      name: path.split('/').pop()!,
+      path,
+      parentPath: 'assets/models',
+      type: 'asset-3d',
+      assetId: id,
+      content: serializeWoa3dAsset(asset),
+      updatedAt: now,
+    };
+    return { asset, fileNode };
+  };
+
+  const mWeapon = makeWoa3dPair('m_wpn', 'Arch Blade', 'assets/models/arch_blade.woa3d', 'weapons', 'relic-sword');
+  const mNpc = makeWoa3dPair('m_npc', 'Arch Envoy', 'assets/models/arch_envoy.woa3d', 'npcs', 'clockwork-sentinel');
+  const mMonster = makeWoa3dPair('m_mon', 'Arch Construct', 'assets/models/arch_construct.woa3d', 'monsters', 'clockwork-sentinel');
+  const mBuilding = makeWoa3dPair('m_bld', 'Arch Citadel', 'assets/models/arch_citadel.woa3d', 'buildings', 'crystal-obelisk');
+  const mStructure = makeWoa3dPair('m_str', 'Arch Obelisk', 'assets/models/arch_obelisk.woa3d', 'structures', 'crystal-obelisk');
+  const mDecoration = makeWoa3dPair('m_dec', 'Arch Brazier', 'assets/models/arch_brazier.woa3d', 'decorations', 'frontier-crate');
+  const mItem = makeWoa3dPair('m_itm', 'Arch Relic', 'assets/models/arch_relic.woa3d', 'items', 'beacon-pedestal');
+
+  const ids = new Set<string>();
+  const weapon = createDefaultWeapon(modId, ids, mWeapon.asset.path, pngImport.asset.path, wavImport.asset.path);
+  weapon.id = `${modId}:arch_blade`;
+  ids.add(weapon.id);
+  weapon.spawnConfig = createDefaultSpawnConfig(
+    'weapon',
+    { x: 18.5, y: 4.25, z: -12.75 },
+    { x: 0, y: 90, z: 0 },
+    { x: 1.2, y: 1.2, z: 1.2 },
+    true
+  );
+
+  const npc = createDefaultNpc(modId, ids, mNpc.asset.path);
+  npc.id = `${modId}:arch_envoy`;
+  ids.add(npc.id);
+
+  const monster = createDefaultMonster(modId, ids, mMonster.asset.path);
+  monster.id = `${modId}:arch_construct`;
+  ids.add(monster.id);
+
+  const building = createDefaultBuilding(modId, ids, mBuilding.asset.path);
+  building.id = `${modId}:arch_citadel`;
+  ids.add(building.id);
+
+  const decoration = createDefaultWorldObject(modId, ids, mDecoration.asset.path);
+  decoration.id = `${modId}:arch_brazier`;
+  ids.add(decoration.id);
+
+  const item = createDefaultItem(modId, ids, pngImport.asset.path);
+  item.id = `${modId}:arch_relic`;
+  item.extensions = { model: mItem.asset.path };
+  ids.add(item.id);
+
+  const matCfg = createDefaultMaterial(modId, ids, webpImport.asset.path);
+  matCfg.id = `${modId}:arch_mat`;
+  ids.add(matCfg.id);
+
+  const animCfg = createDefaultAnimation(modId, ids);
+  animCfg.id = `${modId}:arch_anim`;
+  animCfg.soundCueId = `${modId}:arch_chime`;
+  ids.add(animCfg.id);
+
+  const audioCue = createDefaultAudioCue(modId, ids, wavImport.asset.path);
+  audioCue.id = `${modId}:arch_chime`;
+  ids.add(audioCue.id);
+
+  const contents = resolveProjectContents(baseProject);
+  contents.weapons = [weapon];
+  contents.npcs = [npc];
+  contents.monsters = [monster];
+  contents.buildings = [building];
+  contents.worldObjects = [decoration];
+  contents.items = [item];
+  contents.materials = [matCfg];
+  contents.animations = [animCfg];
+  contents.audioCues = [audioCue];
+  contents.spawns = [];
+
+  const rewardEvent = createDefaultModEvent(modId, ids, contents);
+  rewardEvent.id = `${modId}:arch_reward_event`;
+  ids.add(rewardEvent.id);
+  rewardEvent.trigger = { type: 'on_npc_talk', targetMode: 'specific_id', targetId: npc.id };
+  rewardEvent.actions = [{ id: 'act_1', type: 'give_item', targetId: item.id, quantity: 1 }];
+  rewardEvent.execution = { ...rewardEvent.execution, cooldownSeconds: 45, maxExecutions: 1 };
+  contents.events = [rewardEvent];
+
+  const structuresJsonNode: ModFileNode = {
+    id: 'file_data_structures',
+    name: 'structures.json',
+    path: 'data/structures.json',
+    parentPath: 'data',
+    type: 'data',
+    updatedAt: now,
+    content: JSON.stringify(
+      {
+        $schema: 'woa.content.v2',
+        schemaVersion: 2,
+        modId,
+        contentType: 'structures',
+        entries: [
+          {
+            id: `${modId}:arch_obelisk_structure`,
+            contentType: 'structures',
+            name: 'Arch Obelisk Structure',
+            model: mStructure.asset.path,
+          },
+        ],
+      },
+      null,
+      2
+    ),
+  };
+
+  const fullProject = syncContentFilesInProject(
+    {
+      ...baseProject,
+      assets: [
+        mWeapon.asset,
+        mNpc.asset,
+        mMonster.asset,
+        mBuilding.asset,
+        mStructure.asset,
+        mDecoration.asset,
+        mItem.asset,
+        pngImport.asset,
+        webpImport.asset,
+        wavImport.asset,
+      ],
+      files: [
+        ...baseProject.files.filter(
+          (f) => !f.path.startsWith('assets/models/') && f.path !== 'scripts/main.ts'
+        ),
+        mWeapon.fileNode,
+        mNpc.fileNode,
+        mMonster.fileNode,
+        mBuilding.fileNode,
+        mStructure.fileNode,
+        mDecoration.fileNode,
+        mItem.fileNode,
+        pngImport.fileNode,
+        webpImport.fileNode,
+        wavImport.fileNode,
+        structuresJsonNode,
+      ],
+    },
+    contents
+  );
+
+  const valReport = await validateModProject(fullProject, [fullProject], 'universal');
+  assert.equal(valReport.errorCount, 0, JSON.stringify(valReport.issues));
+  assert.equal(typeof valReport.infoCount, 'number');
+
+  const exported = await exportModArchiveBlob(fullProject, 'universal', { confirmWarnings: true });
+  assert.equal(exported.report.success, true);
+
+  const zipBytes = new Uint8Array(await exported.blob.arrayBuffer());
+  const pkgDiag = await diagnoseWoamodPackage(zipBytes);
+  assert.equal(pkgDiag.valid, true, JSON.stringify(pkgDiag.errors));
+
+  const zip = await JSZip.loadAsync(zipBytes);
+  const modJson = JSON.parse(await zip.file('mod.json')!.async('string')) as Record<string, unknown>;
+  assert.deepEqual(modJson.requiredCapabilities, []);
+  assert.equal(modJson.gameVersion, CURRENT_GAME_VERSION);
+  assert.equal(modJson.minimumGameVersion, MIN_SUPPORTED_GAME_VERSION);
+  assert.equal(modJson.minSupportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
+
+  // Verify standalone data/structures.json preserved & registered
+  assert.ok(zip.file('data/structures.json'));
+  assert.equal((modJson.registries as Record<string, string>).structures, 'data/structures.json');
+
+  // Verify canonical plural lowercase contentType & .woa3d metadata
+  const woa3dWeapon = JSON.parse(await zip.file(mWeapon.asset.path)!.async('string')) as Record<string, unknown>;
+  assert.equal(woa3dWeapon.modCategory, 'weapons');
+  assert.equal(woa3dWeapon.contentType, 'weapons');
+  assert.deepEqual(woa3dWeapon.supportedContentReferences, ['weapons']);
+  assert.ok(Array.isArray(woa3dWeapon.materials) && woa3dWeapon.materials.length === 1);
+  assert.ok(Array.isArray(woa3dWeapon.textures) && woa3dWeapon.textures.length === 2);
+  assert.ok(Array.isArray(woa3dWeapon.animations) && woa3dWeapon.animations.length === 1);
+  assert.ok(woa3dWeapon.lod && typeof woa3dWeapon.lod === 'object');
+  assert.ok(woa3dWeapon.physics && typeof woa3dWeapon.physics === 'object');
+
+  const structuresOut = JSON.parse(await zip.file('data/structures.json')!.async('string')) as { contentType: string };
+  assert.equal(structuresOut.contentType, 'structures');
+  const weaponsOut = JSON.parse(await zip.file('data/weapons.json')!.async('string')) as { contentType: string };
+  assert.equal(weaponsOut.contentType, 'weapons');
+
+  // Re-import lossless round-trip (preserves WebP, structures.json, events, spawns, rich .woa3d fields)
+  const zipBuffer = zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength);
+  const reimported = await importModFromFile(
+    new File([zipBuffer], 'arch_compliance.woamod', { type: 'application/zip' })
+  );
+  const reWeaponAsset = reimported.assets.find((a) => a.path === mWeapon.asset.path);
+  assert.deepEqual(reWeaponAsset?.supportedContentReferences, ['weapons']);
+  assert.equal(reWeaponAsset?.materials?.length, 1);
+  assert.equal(reWeaponAsset?.textures?.length, 2);
+  assert.equal(reWeaponAsset?.animations?.length, 1);
+  assert.ok(reimported.assets.some((a) => a.path === webpImport.asset.path));
+  assert.ok(reimported.files.some((f) => f.path === 'data/structures.json'));
+
+  // Negative 1: Decoration model used inside buildings MUST fail with INVALID_ASSET_CATEGORY
+  const decoInBuilding = syncContentFilesInProject(fullProject, {
+    ...contents,
+    buildings: [{ ...building, model: mDecoration.asset.path }],
+  });
+  const decoInBuildingVal = await validateModProject(decoInBuilding, [decoInBuilding], 'universal');
+  assert.ok(
+    decoInBuildingVal.issues.some((i) => i.severity === 'error' && i.code === 'INVALID_ASSET_CATEGORY')
+  );
+
+  // Negative 2: Decoration model used inside data/structures.json MUST fail with INVALID_ASSET_CATEGORY
+  const decoInStructures: ModProject = {
+    ...fullProject,
+    files: fullProject.files.map((f) =>
+      f.path === 'data/structures.json'
+        ? {
+            ...f,
+            content: JSON.stringify({
+              $schema: 'woa.content.v2',
+              schemaVersion: 2,
+              modId,
+              contentType: 'structures',
+              entries: [
+                {
+                  id: `${modId}:bad_structure`,
+                  contentType: 'structures',
+                  name: 'Bad Structure',
+                  model: mDecoration.asset.path,
+                },
+              ],
+            }),
+          }
+        : f
+    ),
+  };
+  const decoInStructuresVal = await validateModProject(decoInStructures, [decoInStructures], 'universal');
+  assert.ok(
+    decoInStructuresVal.issues.some((i) => i.severity === 'error' && i.code === 'INVALID_ASSET_CATEGORY')
+  );
+
+  // Negative 3: Unsupported runtime capabilities fail BOTH validateModProject AND diagnoseWoamodPackage
+  const badCapsProject: ModProject = {
+    ...fullProject,
+    manifest: {
+      ...fullProject.manifest,
+      requiredCapabilities: ['content.core', 'content.schema.v2', 'world.spawning', 'events.engine', 'audio.spatial'],
+    },
+  };
+  const badCapsVal = await validateModProject(badCapsProject, [badCapsProject], 'universal');
+  assert.ok(badCapsVal.issues.some((i) => i.severity === 'error' && i.code === 'UNSUPPORTED_API_CAPABILITY'));
+
+  const tamperedCapsZip = await JSZip.loadAsync(zipBytes);
+  tamperedCapsZip.file(
+    'mod.json',
+    JSON.stringify({
+      ...modJson,
+      requiredCapabilities: ['content.core', 'world.spawning', 'audio.spatial'],
+    })
+  );
+  const badCapsDiag = await diagnoseWoamodPackage(
+    await tamperedCapsZip.generateAsync({ type: 'uint8array' })
+  );
+  assert.equal(badCapsDiag.valid, false);
+  assert.ok(badCapsDiag.errors.some((e) => /unsupported runtime capabilities/i.test(e)));
+
+  // Negative 4: minimumGameVersion > CURRENT_GAME_VERSION fails validation
+  const futureMinProject: ModProject = {
+    ...fullProject,
+    manifest: {
+      ...fullProject.manifest,
+      minimumGameVersion: '9.9.9',
+    },
+  };
+  const futureMinVal = await validateModProject(futureMinProject, [futureMinProject], 'universal');
+  assert.ok(futureMinVal.issues.some((i) => i.severity === 'error' && i.code === 'UNSUPPORTED_GAME_VERSION'));
+
+  // Backward compat: Legacy v1 TitleCase .woamod imports cleanly in memory without mutating source ZIP
+  const legacyV1Zip = new JSZip();
+  legacyV1Zip.file(
+    'mod.json',
+    JSON.stringify({
+      modId: 'com.test.legacy_v1_pkg',
+      name: 'Legacy V1 Mod',
+      version: '1.0.0',
+      author: 'Legacy Author',
+      description: 'Legacy v1 package with TitleCase asset category.',
+      supportedGameVersion: '1.1.24',
+    })
+  );
+  legacyV1Zip.file(
+    'assets/models/legacy_sword.woa3d',
+    JSON.stringify({
+      format: 'WOA3D',
+      preset: 'relic-sword',
+      modCategory: 'Weapon',
+    })
+  );
+  legacyV1Zip.file(
+    'data/weapons.json',
+    JSON.stringify({
+      schemaVersion: 1,
+      contentType: 'weapon',
+      entries: [
+        {
+          id: 'com.test.legacy_v1_pkg:old_blade',
+          name: 'Old Blade',
+          model: 'assets/models/legacy_sword.woa3d',
+        },
+      ],
+    })
+  );
+  const legacyV1Buf = await legacyV1Zip.generateAsync({ type: 'uint8array' });
+  const legacyV1ArrayBuf = new ArrayBuffer(legacyV1Buf.byteLength);
+  new Uint8Array(legacyV1ArrayBuf).set(legacyV1Buf);
+  const importedLegacyV1 = await importModFromFile(
+    new File([legacyV1ArrayBuf], 'legacy_v1.woamod', { type: 'application/zip' })
+  );
+  const migratedAsset = importedLegacyV1.assets.find((a) => a.path === 'assets/models/legacy_sword.woa3d');
+  assert.equal(migratedAsset?.modCategory, 'weapons');
+  // Original source archive remains untouched
+  const rawLegacySword = JSON.parse(
+    await (await JSZip.loadAsync(legacyV1Buf)).file('assets/models/legacy_sword.woa3d')!.async('string')
+  ) as { modCategory: string };
+  assert.equal(rawLegacySword.modCategory, 'Weapon');
 });
 
 

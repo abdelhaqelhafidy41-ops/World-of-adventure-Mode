@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Info,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -56,7 +57,7 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
   compact = false,
 }) => {
   const { t } = useI18n();
-  const [severityFilter, setSeverityFilter] = useState<'all' | 'error' | 'warning'>('all');
+  const [severityFilter, setSeverityFilter] = useState<'all' | 'error' | 'warning' | 'info'>('all');
   const [categoryFilter, setCategoryFilter] = useState<ValidationCategory | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -268,6 +269,10 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
                   id: 'warning',
                   label: t('validation.filterWarnings', { count: report?.warningCount ?? 0 }),
                 },
+                {
+                  id: 'info',
+                  label: t('validation.filterInfo', { count: report?.infoCount ?? 0 }),
+                },
               ] as const
             ).map((btn) => (
               <button
@@ -348,6 +353,7 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
         >
           {filteredIssues.map((issue) => {
             const isError = issue.severity === 'error';
+            const isInfo = issue.severity === 'info';
             return (
               <div
                 key={issue.id}
@@ -357,6 +363,8 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
                     {isError ? (
                       <XCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                    ) : isInfo ? (
+                      <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                     ) : (
                       <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     )}
@@ -368,12 +376,16 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
                           className={`font-semibold ${
                             isError
                               ? 'text-red-700 dark:text-red-400'
-                              : 'text-amber-700 dark:text-amber-400'
+                              : isInfo
+                                ? 'text-blue-700 dark:text-blue-400'
+                                : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {isError
                             ? t('validation.severityError')
-                            : t('validation.severityWarning')}
+                            : isInfo
+                              ? t('validation.severityInfo')
+                              : t('validation.severityWarning')}
                         </span>
                         <span className="text-slate-400" aria-hidden="true">
                           ·

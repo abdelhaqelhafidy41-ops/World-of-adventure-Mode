@@ -1,173 +1,231 @@
 import { GAME_COMPATIBILITY_CONFIG } from '@/src/core/version';
 import { t } from '@/src/i18n';
 import type { ModContentDatabase } from '@/src/types/content';
-import {
-  GameVersionRangeSpec,
-  ModCapabilityCompatibilitySummary,
-  ModCompatibilityInfo,
-  ModManifest,
-  TargetPlatform,
-} from '@/src/types/mod';
-
-export const WOA_MOD_API_SCHEMA = 'woa.mod-api.v1';
-export const WOA_MOD_API_VERSION = '1.0.0';
-export const WOA_PACKAGE_FORMAT_VERSION = 2;
-export const WOA_COMPATIBLE_PACKAGE_FORMATS = [1, 2];
-export const CURRENT_GAME_VERSION = GAME_COMPATIBILITY_CONFIG.currentGameVersion;
-export const MIN_SUPPORTED_GAME_VERSION = GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion;
-export const DEFAULT_GAME_VERSION = CURRENT_GAME_VERSION;
-export const CURRENT_MOD_CONTENT_SCHEMA_VERSION = 2;
-export const SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS = [1, 2] as const;
+import type { AssetModCategory, GameVersionRangeSpec, ModCapabilityCompatibilitySummary, ModCompatibilityInfo, ModManifest, TargetPlatform } from '@/src/types/mod';
 
 export const CANONICAL_CONTENT_TYPES = [
-  'item',
-  'weapon',
+  'items',
+  'weapons',
   'armor',
-  'character',
-  'npc',
-  'monster',
-  'creature',
-  'animal',
-  'building',
-  'structure',
-  'biome',
-  'block',
-  'resource',
-  'recipe',
-  'quest',
-  'event',
-  'spawn',
-  'world_rule',
-  'dialogue',
-  'sound',
-  'music',
-  'texture',
-  'model',
-  'animation',
-  'particle',
-  'effect',
+  'tools',
+  'consumables',
+  'resources',
+  'characters',
+  'npcs',
+  'animals',
+  'creatures',
+  'monsters',
+  'buildings',
+  'structures',
+  'decorations',
+  'blocks',
+  'biomes',
+  'quests',
+  'recipes',
+  'dialogs',
+  'loot_tables',
+  'world_rules',
+  'spawns',
+  'spawn_rules',
+  'events',
+  'triggers',
+  'animations',
+  'materials',
+  'textures',
+  'sounds',
+  'models_3d',
   'localization',
-  'script',
-  'behavior',
-  'prefab',
-  'loot_table',
-  'material',
-  'world_object',
-  'world_map',
-  'procedural_rule',
-  'logic_graph',
+  'configuration',
+  'music',
+  'particles',
+  'effects',
+  'scripts',
+  'behaviors',
+  'prefabs',
+  'world_maps',
+  'procedural_rules',
+  'logic_graphs',
   'custom_extension',
 ] as const;
 
 export type CanonicalContentType = (typeof CANONICAL_CONTENT_TYPES)[number];
 
+export interface ContentTypeRegistryEntry {
+  id: CanonicalContentType;
+  aliases: readonly string[];
+  dataFile: string | null;
+  alternateDataFiles: readonly string[];
+  allowedModelCategories: readonly AssetModCategory[];
+  hasModelReference: boolean;
+}
+
 const CANONICAL_CONTENT_TYPE_SET = new Set<string>(CANONICAL_CONTENT_TYPES);
 
 const CANONICAL_CONTENT_TYPE_ALIASES: Record<string, CanonicalContentType> = {
-  item: 'item',
-  items: 'item',
-  weapon: 'weapon',
-  weapons: 'weapon',
-  sword: 'weapon',
-  melee: 'weapon',
+  item: 'items',
+  items: 'items',
+  weapon: 'weapons',
+  weapons: 'weapons',
+  sword: 'weapons',
+  melee: 'weapons',
   armor: 'armor',
   armors: 'armor',
-  character: 'character',
-  characters: 'character',
-  npc: 'npc',
-  npcs: 'npc',
-  quest_giver: 'npc',
-  merchant: 'npc',
-  monster: 'monster',
-  monsters: 'monster',
-  enemy: 'monster',
-  boss: 'monster',
-  creature: 'creature',
-  creatures: 'creature',
-  entity: 'creature',
-  entities: 'creature',
-  animal: 'animal',
-  animals: 'animal',
-  companion: 'animal',
-  mount: 'animal',
-  building: 'building',
-  buildings: 'building',
-  structure: 'structure',
-  structures: 'structure',
-  biome: 'biome',
-  biomes: 'biome',
-  block: 'block',
-  blocks: 'block',
-  resource: 'resource',
-  resources: 'resource',
-  recipe: 'recipe',
-  recipes: 'recipe',
-  quest: 'quest',
-  quests: 'quest',
-  event: 'event',
-  events: 'event',
-  spawn: 'spawn',
-  spawns: 'spawn',
-  world_spawn: 'spawn',
-  world_rule: 'world_rule',
-  world_rules: 'world_rule',
-  dialogue: 'dialogue',
-  dialogues: 'dialogue',
-  sound: 'sound',
-  sounds: 'sound',
-  audio: 'sound',
-  audio_cue: 'sound',
-  sfx: 'sound',
-  music: 'music',
-  ambience: 'music',
-  texture: 'texture',
-  textures: 'texture',
-  image: 'texture',
-  icon: 'texture',
-  model: 'model',
-  models: 'model',
-  model3d: 'model',
-  '3d-model': 'model',
-  '3d_model': 'model',
-  woa3d: 'model',
-  animation: 'animation',
-  animations: 'animation',
-  particle: 'particle',
-  particles: 'particle',
-  effect: 'effect',
-  effects: 'effect',
+  tool: 'tools',
+  tools: 'tools',
+  consumable: 'consumables',
+  consumables: 'consumables',
+  resource: 'resources',
+  resources: 'resources',
+  character: 'characters',
+  characters: 'characters',
+  player: 'characters',
+  npc: 'npcs',
+  npcs: 'npcs',
+  quest_giver: 'npcs',
+  merchant: 'npcs',
+  animal: 'animals',
+  animals: 'animals',
+  companion: 'animals',
+  mount: 'animals',
+  creature: 'creatures',
+  creatures: 'creatures',
+  entity: 'creatures',
+  entities: 'creatures',
+  monster: 'monsters',
+  monsters: 'monsters',
+  enemy: 'monsters',
+  boss: 'monsters',
+  building: 'buildings',
+  buildings: 'buildings',
+  structure: 'structures',
+  structures: 'structures',
+  decoration: 'decorations',
+  decorations: 'decorations',
+  prop: 'decorations',
+  props: 'decorations',
+  world_object: 'decorations',
+  world_objects: 'decorations',
+  block: 'blocks',
+  blocks: 'blocks',
+  biome: 'biomes',
+  biomes: 'biomes',
+  quest: 'quests',
+  quests: 'quests',
+  recipe: 'recipes',
+  recipes: 'recipes',
+  dialog: 'dialogs',
+  dialogs: 'dialogs',
+  dialogue: 'dialogs',
+  dialogues: 'dialogs',
+  loot_table: 'loot_tables',
+  loot_tables: 'loot_tables',
+  world_rule: 'world_rules',
+  world_rules: 'world_rules',
+  spawn: 'spawns',
+  spawns: 'spawns',
+  world_spawn: 'spawns',
+  spawn_rule: 'spawn_rules',
+  spawn_rules: 'spawn_rules',
+  event: 'events',
+  events: 'events',
+  trigger: 'triggers',
+  triggers: 'triggers',
+  animation: 'animations',
+  animations: 'animations',
+  material: 'materials',
+  materials: 'materials',
+  texture: 'textures',
+  textures: 'textures',
+  image: 'textures',
+  icon: 'textures',
+  sound: 'sounds',
+  sounds: 'sounds',
+  audio: 'sounds',
+  audio_cue: 'sounds',
+  sfx: 'sounds',
+  model: 'models_3d',
+  models: 'models_3d',
+  model3d: 'models_3d',
+  models_3d: 'models_3d',
+  '3d-model': 'models_3d',
+  '3d_model': 'models_3d',
+  woa3d: 'models_3d',
   localization: 'localization',
   locale: 'localization',
-  script: 'script',
-  scripts: 'script',
-  behavior: 'behavior',
-  behaviors: 'behavior',
-  ai_behavior: 'behavior',
-  ai_behaviors: 'behavior',
-  prefab: 'prefab',
-  prefabs: 'prefab',
-  loot_table: 'loot_table',
-  loot_tables: 'loot_table',
-  material: 'material',
-  materials: 'material',
-  world_object: 'world_object',
-  world_objects: 'world_object',
-  decoration: 'world_object',
-  decorations: 'world_object',
-  prop: 'world_object',
-  props: 'world_object',
-  world_map: 'world_map',
-  world_maps: 'world_map',
-  world: 'world_map',
-  worlds: 'world_map',
-  procedural_rule: 'procedural_rule',
-  procedural_rules: 'procedural_rule',
-  procedural: 'procedural_rule',
-  logic_graph: 'logic_graph',
-  logic_graphs: 'logic_graph',
-  visual_logic_graph: 'logic_graph',
+  configuration: 'configuration',
+  config: 'configuration',
+  settings: 'configuration',
+  music: 'music',
+  ambience: 'music',
+  particle: 'particles',
+  particles: 'particles',
+  effect: 'effects',
+  effects: 'effects',
+  script: 'scripts',
+  scripts: 'scripts',
+  behavior: 'behaviors',
+  behaviors: 'behaviors',
+  ai_behavior: 'behaviors',
+  ai_behaviors: 'behaviors',
+  prefab: 'prefabs',
+  prefabs: 'prefabs',
+  world_map: 'world_maps',
+  world_maps: 'world_maps',
+  world: 'world_maps',
+  worlds: 'world_maps',
+  procedural_rule: 'procedural_rules',
+  procedural_rules: 'procedural_rules',
+  procedural: 'procedural_rules',
+  logic_graph: 'logic_graphs',
+  logic_graphs: 'logic_graphs',
+  visual_logic_graph: 'logic_graphs',
   custom_extension: 'custom_extension',
   custom: 'custom_extension',
+};
+
+export const CONTENT_TYPE_REGISTRY: Record<CanonicalContentType, ContentTypeRegistryEntry> = {
+  items: { id: 'items', aliases: ['item', 'items'], dataFile: 'data/items.json', alternateDataFiles: [], allowedModelCategories: ['items', 'tools', 'consumables', 'resources'], hasModelReference: false },
+  weapons: { id: 'weapons', aliases: ['weapon', 'weapons'], dataFile: 'data/weapons.json', alternateDataFiles: [], allowedModelCategories: ['weapons'], hasModelReference: true },
+  armor: { id: 'armor', aliases: ['armor', 'armors'], dataFile: 'data/armor.json', alternateDataFiles: [], allowedModelCategories: ['armor', 'items'], hasModelReference: true },
+  tools: { id: 'tools', aliases: ['tool', 'tools'], dataFile: 'data/tools.json', alternateDataFiles: ['data/items.json'], allowedModelCategories: ['tools', 'items'], hasModelReference: true },
+  consumables: { id: 'consumables', aliases: ['consumable', 'consumables'], dataFile: 'data/consumables.json', alternateDataFiles: ['data/items.json'], allowedModelCategories: ['consumables', 'items'], hasModelReference: false },
+  resources: { id: 'resources', aliases: ['resource', 'resources'], dataFile: 'data/resources.json', alternateDataFiles: ['data/items.json'], allowedModelCategories: ['resources', 'items'], hasModelReference: false },
+  characters: { id: 'characters', aliases: ['character', 'characters'], dataFile: 'data/characters.json', alternateDataFiles: [], allowedModelCategories: ['characters', 'npcs'], hasModelReference: true },
+  npcs: { id: 'npcs', aliases: ['npc', 'npcs'], dataFile: 'data/npcs.json', alternateDataFiles: ['data/characters.json'], allowedModelCategories: ['npcs', 'characters'], hasModelReference: true },
+  animals: { id: 'animals', aliases: ['animal', 'animals'], dataFile: 'data/animals.json', alternateDataFiles: ['data/creatures.json'], allowedModelCategories: ['animals', 'creatures'], hasModelReference: true },
+  creatures: { id: 'creatures', aliases: ['creature', 'creatures'], dataFile: 'data/creatures.json', alternateDataFiles: ['data/monsters.json'], allowedModelCategories: ['creatures', 'monsters', 'animals'], hasModelReference: true },
+  monsters: { id: 'monsters', aliases: ['monster', 'monsters'], dataFile: 'data/monsters.json', alternateDataFiles: ['data/creatures.json'], allowedModelCategories: ['monsters', 'creatures'], hasModelReference: true },
+  buildings: { id: 'buildings', aliases: ['building', 'buildings'], dataFile: 'data/buildings.json', alternateDataFiles: [], allowedModelCategories: ['buildings'], hasModelReference: true },
+  structures: { id: 'structures', aliases: ['structure', 'structures'], dataFile: 'data/structures.json', alternateDataFiles: [], allowedModelCategories: ['structures'], hasModelReference: true },
+  decorations: { id: 'decorations', aliases: ['decoration', 'decorations', 'world_object', 'world_objects', 'prop', 'props'], dataFile: 'data/world_objects.json', alternateDataFiles: ['data/decorations.json'], allowedModelCategories: ['decorations'], hasModelReference: true },
+  blocks: { id: 'blocks', aliases: ['block', 'blocks'], dataFile: 'data/blocks.json', alternateDataFiles: [], allowedModelCategories: ['blocks'], hasModelReference: true },
+  biomes: { id: 'biomes', aliases: ['biome', 'biomes'], dataFile: 'data/biomes.json', alternateDataFiles: [], allowedModelCategories: ['decorations', 'blocks'], hasModelReference: false },
+  quests: { id: 'quests', aliases: ['quest', 'quests'], dataFile: 'data/quests.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  recipes: { id: 'recipes', aliases: ['recipe', 'recipes'], dataFile: 'data/recipes.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  dialogs: { id: 'dialogs', aliases: ['dialog', 'dialogs', 'dialogue', 'dialogues'], dataFile: 'data/dialogues.json', alternateDataFiles: ['data/dialogs.json'], allowedModelCategories: [], hasModelReference: false },
+  loot_tables: { id: 'loot_tables', aliases: ['loot_table', 'loot_tables'], dataFile: 'data/loot_tables.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  world_rules: { id: 'world_rules', aliases: ['world_rule', 'world_rules'], dataFile: 'data/world_rules.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  spawns: { id: 'spawns', aliases: ['spawn', 'spawns'], dataFile: 'data/spawns.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  spawn_rules: { id: 'spawn_rules', aliases: ['spawn_rule', 'spawn_rules'], dataFile: 'data/spawn_rules.json', alternateDataFiles: ['data/spawns.json'], allowedModelCategories: [], hasModelReference: false },
+  events: { id: 'events', aliases: ['event', 'events'], dataFile: 'data/events.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  triggers: { id: 'triggers', aliases: ['trigger', 'triggers'], dataFile: 'data/triggers.json', alternateDataFiles: ['data/events.json'], allowedModelCategories: [], hasModelReference: false },
+  animations: { id: 'animations', aliases: ['animation', 'animations'], dataFile: 'data/animations.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  materials: { id: 'materials', aliases: ['material', 'materials'], dataFile: 'data/materials.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  textures: { id: 'textures', aliases: ['texture', 'textures'], dataFile: null, alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  sounds: { id: 'sounds', aliases: ['sound', 'sounds', 'audio'], dataFile: 'data/audio.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  models_3d: { id: 'models_3d', aliases: ['model', 'models', 'model3d', 'models_3d', 'woa3d'], dataFile: null, alternateDataFiles: [], allowedModelCategories: [], hasModelReference: true },
+  localization: { id: 'localization', aliases: ['localization', 'locale'], dataFile: 'localization/en.json', alternateDataFiles: ['localization/ar.json'], allowedModelCategories: [], hasModelReference: false },
+  configuration: { id: 'configuration', aliases: ['configuration', 'config'], dataFile: 'data/configuration.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  music: { id: 'music', aliases: ['music', 'ambience'], dataFile: 'data/audio.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  particles: { id: 'particles', aliases: ['particle', 'particles'], dataFile: null, alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  effects: { id: 'effects', aliases: ['effect', 'effects'], dataFile: null, alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  scripts: { id: 'scripts', aliases: ['script', 'scripts'], dataFile: null, alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  behaviors: { id: 'behaviors', aliases: ['behavior', 'behaviors', 'ai_behavior'], dataFile: 'data/ai_behaviors.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  prefabs: { id: 'prefabs', aliases: ['prefab', 'prefabs'], dataFile: 'data/prefabs.json', alternateDataFiles: [], allowedModelCategories: ['buildings', 'structures', 'decorations'], hasModelReference: true },
+  world_maps: { id: 'world_maps', aliases: ['world_map', 'world_maps', 'worlds'], dataFile: 'data/worlds.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  procedural_rules: { id: 'procedural_rules', aliases: ['procedural_rule', 'procedural_rules'], dataFile: 'data/procedural.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  logic_graphs: { id: 'logic_graphs', aliases: ['logic_graph', 'logic_graphs'], dataFile: 'data/logic_graphs.json', alternateDataFiles: [], allowedModelCategories: [], hasModelReference: false },
+  custom_extension: { id: 'custom_extension', aliases: ['custom_extension', 'custom'], dataFile: null, alternateDataFiles: [], allowedModelCategories: ['items', 'decorations'], hasModelReference: false },
 };
 
 export function isDisallowedGenericDataCategory(raw: unknown): boolean {
@@ -185,35 +243,42 @@ export function normalizeCanonicalContentType(raw: unknown): CanonicalContentTyp
 }
 
 export const DATA_CONTENT_FILE_SEMANTIC_TYPES: Record<string, CanonicalContentType> = {
-  'data/items.json': 'item',
-  'data/weapons.json': 'weapon',
+  'data/items.json': 'items',
+  'data/weapons.json': 'weapons',
   'data/armor.json': 'armor',
-  'data/characters.json': 'character',
-  'data/npcs.json': 'npc',
-  'data/monsters.json': 'monster',
-  'data/creatures.json': 'creature',
-  'data/animals.json': 'animal',
-  'data/buildings.json': 'building',
-  'data/structures.json': 'structure',
-  'data/biomes.json': 'biome',
-  'data/blocks.json': 'block',
-  'data/resources.json': 'resource',
-  'data/recipes.json': 'recipe',
-  'data/quests.json': 'quest',
-  'data/events.json': 'event',
-  'data/spawns.json': 'spawn',
-  'data/dialogues.json': 'dialogue',
-  'data/world_rules.json': 'world_rule',
-  'data/animations.json': 'animation',
-  'data/audio.json': 'sound',
-  'data/materials.json': 'material',
-  'data/loot_tables.json': 'loot_table',
-  'data/world_objects.json': 'world_object',
-  'data/prefabs.json': 'prefab',
-  'data/ai_behaviors.json': 'behavior',
-  'data/worlds.json': 'world_map',
-  'data/procedural.json': 'procedural_rule',
-  'data/logic_graphs.json': 'logic_graph',
+  'data/tools.json': 'tools',
+  'data/consumables.json': 'consumables',
+  'data/resources.json': 'resources',
+  'data/characters.json': 'characters',
+  'data/npcs.json': 'npcs',
+  'data/animals.json': 'animals',
+  'data/creatures.json': 'creatures',
+  'data/monsters.json': 'monsters',
+  'data/buildings.json': 'buildings',
+  'data/structures.json': 'structures',
+  'data/decorations.json': 'decorations',
+  'data/world_objects.json': 'decorations',
+  'data/blocks.json': 'blocks',
+  'data/biomes.json': 'biomes',
+  'data/quests.json': 'quests',
+  'data/recipes.json': 'recipes',
+  'data/dialogs.json': 'dialogs',
+  'data/dialogues.json': 'dialogs',
+  'data/loot_tables.json': 'loot_tables',
+  'data/world_rules.json': 'world_rules',
+  'data/spawns.json': 'spawns',
+  'data/spawn_rules.json': 'spawn_rules',
+  'data/events.json': 'events',
+  'data/triggers.json': 'triggers',
+  'data/animations.json': 'animations',
+  'data/materials.json': 'materials',
+  'data/audio.json': 'sounds',
+  'data/configuration.json': 'configuration',
+  'data/prefabs.json': 'prefabs',
+  'data/ai_behaviors.json': 'behaviors',
+  'data/worlds.json': 'world_maps',
+  'data/procedural.json': 'procedural_rules',
+  'data/logic_graphs.json': 'logic_graphs',
 };
 
 export const PACKAGE_METADATA_FILE_PATHS = new Set<string>([
@@ -245,43 +310,65 @@ export function getSemanticContentTypeForFilePath(
 }
 
 const SEMANTIC_COMPATIBILITY_GROUPS: Record<CanonicalContentType, readonly CanonicalContentType[]> = {
-  item: ['item', 'weapon', 'armor', 'resource', 'block', 'world_object', 'custom_extension', 'model'],
-  weapon: ['weapon', 'model'],
-  armor: ['armor', 'item', 'character', 'weapon', 'model'],
-  character: ['character', 'npc', 'model'],
-  npc: ['npc', 'character', 'model'],
-  monster: ['monster', 'creature', 'animal', 'model'],
-  creature: ['creature', 'monster', 'animal', 'model'],
-  animal: ['animal', 'creature', 'monster', 'model'],
-  building: ['building', 'structure', 'world_object', 'block', 'model'],
-  structure: ['structure', 'building', 'world_object', 'block', 'model'],
-  biome: ['biome', 'world_object', 'block', 'resource', 'building', 'model'],
-  block: ['block', 'building', 'structure', 'world_object', 'item', 'model'],
-  resource: ['resource', 'world_object', 'item', 'biome', 'block', 'model'],
-  recipe: ['recipe'],
-  quest: ['quest'],
-  event: ['event', 'world_rule'],
-  spawn: ['spawn'],
-  world_rule: ['world_rule', 'event'],
-  dialogue: ['dialogue'],
-  sound: ['sound', 'music'],
-  music: ['music', 'sound'],
-  texture: ['texture'],
-  model: ['model', 'item', 'weapon', 'armor', 'character', 'npc', 'monster', 'creature', 'animal', 'building', 'structure', 'biome', 'block', 'resource', 'world_object'],
-  animation: ['animation'],
-  particle: ['particle', 'effect'],
-  effect: ['effect', 'particle'],
+  items: ['items', 'tools', 'consumables', 'resources', 'models_3d'],
+  weapons: ['weapons', 'models_3d'],
+  armor: ['armor', 'items', 'models_3d'],
+  tools: ['tools', 'items', 'models_3d'],
+  consumables: ['consumables', 'items', 'models_3d'],
+  resources: ['resources', 'items', 'models_3d'],
+  characters: ['characters', 'npcs', 'models_3d'],
+  npcs: ['npcs', 'characters', 'models_3d'],
+  animals: ['animals', 'creatures', 'models_3d'],
+  creatures: ['creatures', 'monsters', 'animals', 'models_3d'],
+  monsters: ['monsters', 'creatures', 'models_3d'],
+  buildings: ['buildings', 'models_3d'],
+  structures: ['structures', 'models_3d'],
+  decorations: ['decorations', 'models_3d'],
+  blocks: ['blocks', 'models_3d'],
+  biomes: ['biomes', 'decorations', 'blocks', 'resources', 'models_3d'],
+  quests: ['quests'],
+  recipes: ['recipes'],
+  dialogs: ['dialogs'],
+  loot_tables: ['loot_tables'],
+  world_rules: ['world_rules', 'events'],
+  spawns: ['spawns', 'spawn_rules'],
+  spawn_rules: ['spawn_rules', 'spawns'],
+  events: ['events', 'triggers', 'world_rules'],
+  triggers: ['triggers', 'events'],
+  animations: ['animations'],
+  materials: ['materials'],
+  textures: ['textures'],
+  sounds: ['sounds', 'music'],
+  models_3d: [
+    'models_3d',
+    'items',
+    'weapons',
+    'armor',
+    'tools',
+    'consumables',
+    'resources',
+    'characters',
+    'npcs',
+    'animals',
+    'creatures',
+    'monsters',
+    'buildings',
+    'structures',
+    'decorations',
+    'blocks',
+  ],
   localization: ['localization'],
-  script: ['script', 'behavior'],
-  behavior: ['behavior', 'script'],
-  prefab: ['prefab', 'building', 'structure', 'world_object'],
-  loot_table: ['loot_table'],
-  material: ['material'],
-  world_object: ['world_object', 'building', 'structure', 'biome', 'block', 'resource', 'item', 'model'],
-  world_map: ['world_map'],
-  procedural_rule: ['procedural_rule'],
-  logic_graph: ['logic_graph'],
-  custom_extension: ['custom_extension', 'item', 'world_object', 'model'],
+  configuration: ['configuration'],
+  music: ['music', 'sounds'],
+  particles: ['particles', 'effects'],
+  effects: ['effects', 'particles'],
+  scripts: ['scripts', 'behaviors'],
+  behaviors: ['behaviors', 'scripts'],
+  prefabs: ['prefabs', 'buildings', 'structures', 'decorations', 'models_3d'],
+  world_maps: ['world_maps'],
+  procedural_rules: ['procedural_rules'],
+  logic_graphs: ['logic_graphs'],
+  custom_extension: ['custom_extension', 'items', 'decorations', 'models_3d'],
 };
 
 export function areSemanticContentTypesCompatible(
@@ -295,6 +382,18 @@ export function areSemanticContentTypesCompatible(
   const allowed = SEMANTIC_COMPATIBILITY_GROUPS[target];
   return Boolean(allowed && allowed.includes(candidate));
 }
+
+export const CURRENT_GAME_VERSION: string = GAME_COMPATIBILITY_CONFIG.currentGameVersion;
+export const MIN_SUPPORTED_GAME_VERSION: string =
+  GAME_COMPATIBILITY_CONFIG.minSupportedGameVersion;
+export const DEFAULT_GAME_VERSION: string = CURRENT_GAME_VERSION;
+
+export const WOA_MOD_API_SCHEMA = 'woa.mod-api.v1';
+export const WOA_MOD_API_VERSION = '1.0.0';
+export const WOA_PACKAGE_FORMAT_VERSION = 2;
+export const WOA_COMPATIBLE_PACKAGE_FORMATS = [1, 2] as const;
+export const CURRENT_MOD_CONTENT_SCHEMA_VERSION = 2;
+export const SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS = [1, 2] as const;
 
 export interface ParsedGameVersion {
   major: number;
@@ -446,6 +545,8 @@ export function resolveModGameVersionRange(
     supportedGameVersion?: unknown;
     minGameVersion?: string;
     maxGameVersion?: string;
+    minimumGameVersion?: string;
+    maximumGameVersion?: string;
   },
   options?: {
     currentGameVersion?: string;
@@ -456,13 +557,20 @@ export function resolveModGameVersionRange(
   const baselineCurrent = options?.currentGameVersion?.trim() || CURRENT_GAME_VERSION;
   const parsedField = parseSupportedGameVersionInput(manifestLike.supportedGameVersion);
 
-  const rawMin = manifestLike.minGameVersion?.trim() || parsedField.minGameVersion || baselineMin;
+  const rawMin =
+    manifestLike.minimumGameVersion?.trim() ||
+    manifestLike.minGameVersion?.trim() ||
+    parsedField.minGameVersion ||
+    baselineMin;
   const resolvedMin = parseGameVersion(rawMin) ? rawMin : baselineMin;
 
   const rawTarget = parsedField.supportedGameVersion || baselineCurrent;
   const resolvedTarget = parseGameVersion(rawTarget) ? rawTarget : baselineCurrent;
 
-  const explicitMax = manifestLike.maxGameVersion?.trim() || parsedField.maxGameVersion;
+  const explicitMax =
+    manifestLike.maximumGameVersion?.trim() ||
+    manifestLike.maxGameVersion?.trim() ||
+    parsedField.maxGameVersion;
   let resolvedMax: string;
   if (explicitMax && parseGameVersion(explicitMax)) {
     resolvedMax = explicitMax;
@@ -504,109 +612,108 @@ export function isGameVersionInCompatibilityRange(
 
 export interface ModApiCapabilitySpec {
   id: string;
+  supportedByRuntime: boolean;
   minGameVersion: string;
   minModApiVersion: string;
   description: string;
 }
 
+/**
+ * Single authoritative Runtime Capability Manifest.
+ * Unverified/deprecated editor tokens (content.core, content.schema.v2, world.spawning,
+ * events.engine, audio.spatial, etc.) are explicitly marked `supportedByRuntime: false`
+ * and MUST NEVER be auto-emitted into mod.json or accepted as runtime gates.
+ */
 export const WOA_MOD_API_CAPABILITIES: readonly ModApiCapabilitySpec[] = [
   {
-    id: 'content.core',
-    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
-    description: 'Core data-driven registries (items, weapons, armor, NPCs, monsters, quests, recipes, buildings).',
-  },
-  {
-    id: 'content.schema.v2',
-    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
-    minModApiVersion: '1.0.0',
-    description: 'Canonical v2 content collections, semantic asset metadata, and package registry v2.',
-  },
-  {
     id: 'assets.woa3d',
+    supportedByRuntime: true,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
     description: 'Declarative .woa3d and GLB/OBJ 3D model, texture, and PBR material assets.',
   },
   {
     id: 'localization.multi',
+    supportedByRuntime: true,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
     description: 'Multi-locale localization tables (English LTR & Arabic RTL).',
   },
   {
-    id: 'audio.spatial',
+    id: 'content.core',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Audio cues and mixer bus routing.',
+    description: 'Unsupported internal capability token (legacy/non-runtime gate).',
+  },
+  {
+    id: 'content.schema.v2',
+    supportedByRuntime: false,
+    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+    minModApiVersion: '1.0.0',
+    description: 'Unsupported internal capability token (schemaVersion belongs in manifest metadata).',
   },
   {
     id: 'world.spawning',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Declarative world spawn rules, coordinates, biomes, and behaviors.',
+    description: 'Unsupported internal capability token (world spawning is standard core data).',
   },
   {
     id: 'events.engine',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Data-driven event triggers, conditions, and gameplay actions.',
+    description: 'Unsupported internal capability token (events are standard data/events.json).',
+  },
+  {
+    id: 'audio.spatial',
+    supportedByRuntime: false,
+    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
+    minModApiVersion: '1.0.0',
+    description: 'Unsupported internal capability token (audio cues use standard audio config).',
   },
   {
     id: 'prefabs.v1',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Hierarchical 3D prefab bundles and asset reference tracking.',
+    description: 'Unsupported internal capability token.',
   },
   {
     id: 'visual.logic_graphs',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Visual logic graphs and AI behavior trees.',
+    description: 'Unsupported internal capability token.',
   },
   {
     id: 'world.procedural',
+    supportedByRuntime: false,
     minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: '1.0.0',
-    description: 'Procedural world generation rules and biome placement.',
+    description: 'Unsupported internal capability token.',
   },
 ] as const;
+
+export const RUNTIME_CAPABILITY_MANIFEST = WOA_MOD_API_CAPABILITIES;
 
 const CAPABILITY_MAP = new Map<string, ModApiCapabilitySpec>(
   WOA_MOD_API_CAPABILITIES.map((c) => [c.id, c])
 );
 
+export function isRuntimeCapabilitySupported(capabilityId: string): boolean {
+  const spec = CAPABILITY_MAP.get(capabilityId.trim());
+  return Boolean(spec && spec.supportedByRuntime);
+}
+
 export function deriveRequiredModCapabilities(
   manifest: Pick<ModManifest, 'requiredCapabilities' | 'packageFormatVersion'>,
-  contents?: Partial<ModContentDatabase>,
-  schemaVersion?: number
+  _contents?: Partial<ModContentDatabase>,
+  _schemaVersion?: number
 ): string[] {
-  const caps = new Set<string>(['content.core']);
-  const effectiveSchema = schemaVersion ?? manifest.packageFormatVersion ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION;
-  if (effectiveSchema >= 2) {
-    caps.add('content.schema.v2');
-  }
-  if (contents) {
-    const hasSpawns =
-      (contents.spawns?.length ?? 0) > 0 ||
-      [
-        ...(contents.items ?? []),
-        ...(contents.weapons ?? []),
-        ...(contents.armor ?? []),
-        ...(contents.npcs ?? []),
-        ...(contents.monsters ?? []),
-        ...(contents.buildings ?? []),
-        ...(contents.worldObjects ?? []),
-      ].some((entry) => Boolean(entry.spawnConfig?.enabled));
-    if (hasSpawns) caps.add('world.spawning');
-    if ((contents.events?.length ?? 0) > 0) caps.add('events.engine');
-    if ((contents.prefabs?.length ?? 0) > 0) caps.add('prefabs.v1');
-    if ((contents.visualLogicGraphs?.length ?? 0) > 0 || (contents.aiBehaviors?.length ?? 0) > 0) {
-      caps.add('visual.logic_graphs');
-    }
-    if ((contents.proceduralRules?.length ?? 0) > 0) caps.add('world.procedural');
-    if ((contents.audioCues?.length ?? 0) > 0) caps.add('audio.spatial');
-  }
+  const caps = new Set<string>();
   for (const explicit of manifest.requiredCapabilities ?? []) {
     const trimmed = explicit.trim();
     if (trimmed) caps.add(trimmed);
@@ -621,6 +728,8 @@ export function evaluateModCompatibility(
       | 'supportedGameVersion'
       | 'minGameVersion'
       | 'maxGameVersion'
+      | 'minimumGameVersion'
+      | 'maximumGameVersion'
       | 'modApiVersion'
       | 'minModApiVersion'
       | 'requiredCapabilities'
@@ -647,8 +756,15 @@ export function evaluateModCompatibility(
   const { manifest, contents, schemaVersion } = input;
   const parsedField = parseSupportedGameVersionInput(manifest.supportedGameVersion);
   const modTargetRaw = parsedField.supportedGameVersion;
-  const modMinRaw = manifest.minGameVersion?.trim() || parsedField.minGameVersion || hostMin;
-  const modExplicitMax = manifest.maxGameVersion?.trim() || parsedField.maxGameVersion;
+  const modMinRaw =
+    manifest.minimumGameVersion?.trim() ||
+    manifest.minGameVersion?.trim() ||
+    parsedField.minGameVersion ||
+    hostMin;
+  const modExplicitMax =
+    manifest.maximumGameVersion?.trim() ||
+    manifest.maxGameVersion?.trim() ||
+    parsedField.maxGameVersion;
 
   const reasons: string[] = [];
 
@@ -695,7 +811,6 @@ export function evaluateModCompatibility(
     }
   }
 
-  // Mod API compatibility (independent of numeric game version)
   const requiredModApi =
     manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
   const parsedReqApi = parseGameVersion(requiredModApi);
@@ -711,21 +826,19 @@ export function evaluateModCompatibility(
     );
   }
 
-  // Required feature / capability compatibility (independent of numeric game version)
   const requiredCapabilities = deriveRequiredModCapabilities(manifest, contents, schemaVersion);
   const missingCapabilities: string[] = [];
   const unsupportedCapabilitiesForGameVersion: string[] = [];
 
   for (const capId of requiredCapabilities) {
     const spec = hostCaps.get(capId);
-    if (!spec) {
+    if (!spec || spec.supportedByRuntime === false) {
       missingCapabilities.push(capId);
-      reasons.push(`Required Mod API capability "${capId}" is not supported by this runtime.`);
+      reasons.push(`Required runtime capability "${capId}" is not supported by World of Adventure.`);
       continue;
     }
     const specMinGame = parseGameVersion(spec.minGameVersion);
-    const effectiveGame = parsedHostCurrent;
-    if (specMinGame && effectiveGame && compareGameVersionTuples(effectiveGame, specMinGame) < 0) {
+    if (specMinGame && parsedHostCurrent && compareGameVersionTuples(parsedHostCurrent, specMinGame) < 0) {
       unsupportedCapabilitiesForGameVersion.push(capId);
       reasons.push(
         `Capability "${capId}" requires game version >= ${spec.minGameVersion} (current: ${hostCurrent}).`
@@ -847,7 +960,7 @@ export function getCentralGameCompatibilityConfig() {
     packageFormatVersion: WOA_PACKAGE_FORMAT_VERSION,
     currentContentSchemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
     supportedContentSchemaVersions: [...SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS],
-    supportedCapabilities: WOA_MOD_API_CAPABILITIES.map((c) => c.id),
+    supportedCapabilities: WOA_MOD_API_CAPABILITIES.filter((c) => c.supportedByRuntime).map((c) => c.id),
   };
 }
 
@@ -975,8 +1088,8 @@ export const WOA_MOD_API_DOMAINS: ModApiDomainSpec[] = [
     ],
     exampleJson: JSON.stringify(
       {
-        $schema: 'woa.content.v1',
-        contentType: 'weapon',
+        $schema: 'woa.content.v2',
+        contentType: 'weapons',
         entries: [
           {
             id: 'com.adventureforge.skyreach_relics:relic_broadsword',
@@ -1112,17 +1225,28 @@ export function buildModCompatibilityInfo(
   });
   const minModApiVersion =
     manifest.minModApiVersion?.trim() || manifest.modApiVersion?.trim() || WOA_MOD_API_VERSION;
+  const schemaVersion =
+    manifest.schemaVersion ??
+    manifest.packageFormatVersion ??
+    CURRENT_MOD_CONTENT_SCHEMA_VERSION;
+  const explicitMax =
+    manifest.maximumGameVersion?.trim() || manifest.maxGameVersion?.trim();
 
   return {
     modApiSchema: WOA_MOD_API_SCHEMA,
     modApiVersion: manifest.modApiVersion || WOA_MOD_API_VERSION,
     minModApiVersion,
     packageFormatVersion: manifest.packageFormatVersion || WOA_PACKAGE_FORMAT_VERSION,
+    schemaVersion,
     compatiblePackageFormats: [...WOA_COMPATIBLE_PACKAGE_FORMATS],
+    gameVersion: CURRENT_GAME_VERSION,
     currentGameVersion: CURRENT_GAME_VERSION,
+    minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
     supportedGameVersion: manifest.supportedGameVersion,
     minGameVersion: range.min,
     maxGameVersion: range.max,
+    minimumGameVersion: range.min,
+    ...(explicitMax ? { maximumGameVersion: explicitMax } : {}),
     maxGameVersionExclusive: range.maxExclusive,
     compatibilityRange: range,
     requiredCapabilities: capabilityEval.requiredCapabilities,

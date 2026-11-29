@@ -5,11 +5,13 @@ import {
   CURRENT_GAME_VERSION,
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
   DEFAULT_GAME_VERSION,
+  evaluateModCompatibility,
   getSemanticContentTypeForFilePath,
   isDisallowedGenericDataCategory,
   isPackageMetadataFilePath,
   MIN_SUPPORTED_GAME_VERSION,
   normalizeCanonicalContentType,
+  RUNTIME_CAPABILITY_MANIFEST,
   WOA_COMPATIBLE_PACKAGE_FORMATS,
   WOA_MOD_API_SCHEMA,
   WOA_MOD_API_VERSION,
@@ -31,6 +33,7 @@ import {
   inspectAudioBlob,
   inspectImageBlob,
   isSupportedAssetPath,
+  normalizeAssetModCategory,
   parseAndValidateWoa3dContent,
   serializeWoa3dAsset,
 } from '@/src/core/assets/assetPipeline';
@@ -88,6 +91,7 @@ import {
 } from '@/src/core/security/importGuard';
 import { getPlatformAdapter, type SaveExportResult } from '@/src/platform';
 import {
+  AssetModCategory,
   BuildDiagnostic,
   BuildPipelineStep,
   BuildReport,
@@ -810,6 +814,7 @@ function buildArabicLocalizationJson(
 
 interface AssetOwnershipInfo {
   contentType: CanonicalContentType;
+  referencingContentTypes: CanonicalContentType[];
   ownerIds: string[];
 }
 
@@ -835,8 +840,15 @@ function buildAssetOwnershipMap(
     for (const key of [workspacePath, archivePath]) {
       const existing = byPath.get(key);
       if (!existing) {
-        byPath.set(key, { contentType, ownerIds: [ownerId] });
+        byPath.set(key, {
+          contentType,
+          referencingContentTypes: [contentType],
+          ownerIds: [ownerId],
+        });
       } else {
+        if (!existing.referencingContentTypes.includes(contentType)) {
+          existing.referencingContentTypes.push(contentType);
+        }
         if (!existing.ownerIds.includes(ownerId)) {
           existing.ownerIds.push(ownerId);
         }
@@ -844,40 +856,40 @@ function buildAssetOwnershipMap(
     }
   };
 
-  for (const e of contents.items) recordOwner(e.icon, 'item', e.id);
+  for (const e of contents.items) recordOwner(e.icon, 'items', e.id);
   for (const e of contents.weapons) {
-    recordOwner(e.model, 'weapon', e.id);
-    recordOwner(e.icon, 'weapon', e.id);
-    recordOwner(e.sound, 'weapon', e.id);
+    recordOwner(e.model, 'weapons', e.id);
+    recordOwner(e.icon, 'weapons', e.id);
+    recordOwner(e.sound, 'weapons', e.id);
   }
   for (const e of contents.armor) {
     recordOwner(e.model, 'armor', e.id);
     recordOwner(e.icon, 'armor', e.id);
   }
-  for (const e of contents.npcs) recordOwner(e.model, 'npc', e.id);
-  for (const e of contents.monsters) recordOwner(e.model, 'monster', e.id);
+  for (const e of contents.npcs) recordOwner(e.model, 'npcs', e.id);
+  for (const e of contents.monsters) recordOwner(e.model, 'monsters', e.id);
   for (const e of contents.buildings) {
-    recordOwner(e.model, 'building', e.id);
-    e.pieces.forEach((p) => recordOwner(p.model, 'building', e.id));
-    e.doors.forEach((d) => recordOwner(d.model, 'building', e.id));
-    e.windows.forEach((w) => recordOwner(w.model, 'building', e.id));
+    recordOwner(e.model, 'buildings', e.id);
+    e.pieces.forEach((p) => recordOwner(p.model, 'buildings', e.id));
+    e.doors.forEach((d) => recordOwner(d.model, 'buildings', e.id));
+    e.windows.forEach((w) => recordOwner(w.model, 'buildings', e.id));
   }
-  for (const e of contents.worldObjects ?? []) recordOwner(e.model, 'world_object', e.id);
+  for (const e of contents.worldObjects ?? []) recordOwner(e.model, 'decorations', e.id);
   for (const e of contents.audioCues ?? []) {
-    recordOwner(e.assetPath, 'sound', e.id);
+    recordOwner(e.assetPath, 'sounds', e.id);
   }
   for (const e of contents.materials ?? []) {
-    recordOwner(e.albedoTexture, 'material', e.id);
-    recordOwner(e.normalTexture, 'material', e.id);
-    recordOwner(e.aoTexture, 'material', e.id);
+    recordOwner(e.albedoTexture, 'materials', e.id);
+    recordOwner(e.normalTexture, 'materials', e.id);
+    recordOwner(e.aoTexture, 'materials', e.id);
   }
   for (const e of contents.prefabs ?? []) {
-    e.textures.forEach((tp) => recordOwner(tp, 'prefab', e.id));
+    e.textures.forEach((tp) => recordOwner(tp, 'prefabs', e.id));
     e.nodes.forEach((n) => {
-      recordOwner(n.modelPath, 'prefab', e.id);
-      recordOwner(n.texturePath, 'prefab', e.id);
+      recordOwner(n.modelPath, 'prefabs', e.id);
+      recordOwner(n.texturePath, 'prefabs', e.id);
     });
-    e.references.assetPaths.forEach((ap) => recordOwner(ap, 'prefab', e.id));
+    e.references.assetPaths.forEach((ap) => recordOwner(ap, 'prefabs', e.id));
   }
 
   if (registryJsonRaw) {
@@ -911,7 +923,7 @@ function buildAssetOwnershipMap(
 
 function buildCharactersJson(modId: string, contents: ModContentDatabase): string {
   const entries = contents.npcs.map((npc) => ({
-    ...serializeContentEntryForExport(npc, 'character'),
+    ...serializeContentEntryForExport(npc, 'characters'),
     characterRole: npc.behaviorType,
   }));
   return JSON.stringify(
@@ -920,7 +932,7 @@ function buildCharactersJson(modId: string, contents: ModContentDatabase): strin
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       recordType: 'content_collection',
       modId,
-      contentType: 'character',
+      contentType: 'characters',
       entries,
     },
     null,
@@ -930,7 +942,7 @@ function buildCharactersJson(modId: string, contents: ModContentDatabase): strin
 
 function buildCreaturesJson(modId: string, contents: ModContentDatabase): string {
   const entries = contents.monsters.map((monster) => ({
-    ...serializeContentEntryForExport(monster, 'creature'),
+    ...serializeContentEntryForExport(monster, 'creatures'),
     creatureClass: monster.attackBehavior,
   }));
   return JSON.stringify(
@@ -939,7 +951,7 @@ function buildCreaturesJson(modId: string, contents: ModContentDatabase): string
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       recordType: 'content_collection',
       modId,
-      contentType: 'creature',
+      contentType: 'creatures',
       entries,
     },
     null,
@@ -990,6 +1002,8 @@ function buildRuntimeModJson(
 
   const range = compatibility.compatibilityRange ?? resolveModGameVersionRange(manifest);
   const supportedGameVersions = enumeratePatchVersionsInRange(range.min, range.max);
+  const explicitMax =
+    manifest.maximumGameVersion?.trim() || manifest.maxGameVersion?.trim();
 
   return JSON.stringify(
     {
@@ -1002,7 +1016,9 @@ function buildRuntimeModJson(
       modApiVersion: compatibility.modApiVersion,
       minModApiVersion: compatibility.minModApiVersion ?? compatibility.modApiVersion,
       modCreatorVersion: APP_VERSION,
+      gameVersion: CURRENT_GAME_VERSION,
       currentGameVersion: CURRENT_GAME_VERSION,
+      minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
       supportedGameVersions,
       modId: manifest.modId,
       name: manifest.name,
@@ -1013,7 +1029,9 @@ function buildRuntimeModJson(
       ...(manifest.translations ? { translations: manifest.translations } : {}),
       supportedGameVersion: manifest.supportedGameVersion,
       minGameVersion: range.min,
+      minimumGameVersion: range.min,
       maxGameVersion: range.max,
+      ...(explicitMax ? { maximumGameVersion: explicitMax } : {}),
       minimumSupportedGameVersion: range.min,
       maximumSupportedGameVersion: range.max,
       maxGameVersionExclusive: range.maxExclusive,
@@ -1116,7 +1134,12 @@ async function runBuildPipeline(
   });
 
   const diagnostics: BuildDiagnostic[] = validationReport.issues.map((issue) => ({
-    level: issue.severity === 'error' ? 'error' : 'warn',
+    level:
+      issue.severity === 'error'
+        ? 'error'
+        : issue.severity === 'warning'
+          ? 'warn'
+          : 'info',
     code: issue.code,
     path: issue.file,
     object: issue.object,
@@ -1206,6 +1229,7 @@ async function runBuildPipeline(
   const collectedAssetArchivePaths = new Set<string>();
   const assetManifestEntries: WoamodAssetManifestEntry[] = [];
   const knownArchiveOrWorkspacePaths = new Set(project.files.map((f) => mapAssetArchivePath(f.path)));
+  const activeRegistries: Record<string, string> = {};
 
   for (const asset of project.assets) {
     if (!isSupportedAssetPath(asset.path)) {
@@ -1226,12 +1250,24 @@ async function runBuildPipeline(
     const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
       asset.type === '3d-model' ? 'model3d' : asset.type === 'audio' ? 'audio' : 'texture';
     const fallbackSemanticType: CanonicalContentType =
-      asset.type === '3d-model' ? 'model' : asset.type === 'audio' ? 'sound' : 'texture';
+      asset.type === '3d-model' ? 'models_3d' : asset.type === 'audio' ? 'sounds' : 'textures';
+    const explicitModCategory = normalizeAssetModCategory(asset.modCategory);
+    const inheritedModCategory =
+      !explicitModCategory && ownerInfo?.contentType
+        ? normalizeAssetModCategory(ownerInfo.contentType)
+        : null;
+    const effectiveModCategory = explicitModCategory ?? inheritedModCategory ?? undefined;
     const resolvedContentType: CanonicalContentType =
-      ownerInfo?.contentType ??
-      asset.contentType ??
-      normalizeCanonicalContentType(asset.modCategory) ??
+      normalizeCanonicalContentType(ownerInfo?.contentType) ??
+      normalizeCanonicalContentType(asset.contentType) ??
+      normalizeCanonicalContentType(effectiveModCategory) ??
       fallbackSemanticType;
+    const resolvedSupportedRefs: CanonicalContentType[] | undefined =
+      asset.supportedContentReferences?.length
+        ? asset.supportedContentReferences
+        : resolvedAssetType === 'model3d'
+          ? [resolvedContentType]
+          : undefined;
 
     if (asset.blobKey) {
       const record = await getAssetBlobRecord(asset.blobKey);
@@ -1256,7 +1292,8 @@ async function runBuildPipeline(
           type: asset.type === 'data' ? 'texture' : asset.type,
           assetType: resolvedAssetType,
           contentType: resolvedContentType,
-          ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+          ...(effectiveModCategory ? { modCategory: effectiveModCategory } : {}),
+          ...(resolvedSupportedRefs ? { supportedContentReferences: resolvedSupportedRefs } : {}),
           ...(ownerInfo && ownerInfo.ownerIds.length > 0
             ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
             : {}),
@@ -1278,6 +1315,11 @@ async function runBuildPipeline(
           ...(asset.collision ? { collision: asset.collision } : {}),
           ...(asset.transform ? { transform: asset.transform } : {}),
           ...(asset.material ? { material: asset.material } : {}),
+          ...(asset.materials?.length ? { materials: asset.materials } : {}),
+          ...(asset.textures?.length ? { textures: asset.textures } : {}),
+          ...(asset.animations?.length ? { animations: asset.animations } : {}),
+          ...(asset.lod ? { lod: asset.lod } : {}),
+          ...(asset.physics ? { physics: asset.physics } : {}),
           ...(asset.extractedMaterials ? { extractedMaterials: asset.extractedMaterials } : {}),
           ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
           ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
@@ -1294,18 +1336,38 @@ async function runBuildPipeline(
 
     const fileNode = project.files.find((f) => f.path === asset.path);
     let rawContent = fileNode?.content ?? '';
+    let resolvedModelRefs = resolvedSupportedRefs;
+    let resolvedModelMaterials = asset.materials;
+    let resolvedModelTextures = asset.textures;
+    let resolvedModelAnimations = asset.animations;
+    let resolvedModelLod = asset.lod;
+    let resolvedModelPhysics = asset.physics;
+
     if (asset.path.toLowerCase().endsWith('.woa3d')) {
       try {
         const parsedWoa3d = parseAndValidateWoa3dContent(rawContent);
         const resolvedSchemaVersion =
           parsedWoa3d.schemaVersion ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION;
-        const resolvedModelModCategory = asset.modCategory ?? parsedWoa3d.modCategory;
+        const resolvedModelModCategory =
+          effectiveModCategory ?? parsedWoa3d.modCategory;
         const resolvedModelContentType =
-          ownerInfo?.contentType ??
-          asset.contentType ??
+          normalizeCanonicalContentType(ownerInfo?.contentType) ??
+          normalizeCanonicalContentType(asset.contentType) ??
           normalizeCanonicalContentType(parsedWoa3d.contentType) ??
           normalizeCanonicalContentType(resolvedModelModCategory) ??
-          'model';
+          'models_3d';
+        resolvedModelRefs =
+          asset.supportedContentReferences?.length
+            ? asset.supportedContentReferences
+            : parsedWoa3d.supportedContentReferences?.length
+              ? parsedWoa3d.supportedContentReferences
+              : [resolvedModelContentType];
+        resolvedModelMaterials = asset.materials ?? parsedWoa3d.materials;
+        resolvedModelTextures = asset.textures ?? parsedWoa3d.textures;
+        resolvedModelAnimations = asset.animations ?? parsedWoa3d.animations;
+        resolvedModelLod = asset.lod ?? parsedWoa3d.lod;
+        resolvedModelPhysics = asset.physics ?? parsedWoa3d.physics;
+
         rawContent = serializeWoa3dAsset({
           $schema:
             parsedWoa3d.$schema ??
@@ -1318,12 +1380,18 @@ async function runBuildPipeline(
           preset: asset.preset ?? parsedWoa3d.preset,
           contentType: resolvedModelContentType,
           modCategory: resolvedModelModCategory,
+          supportedContentReferences: resolvedModelRefs,
           ownerId: ownerInfo?.ownerIds[0] ?? parsedWoa3d.ownerId,
           ownerIds: ownerInfo?.ownerIds ?? parsedWoa3d.ownerIds,
           pivotMode: asset.pivotMode ?? parsedWoa3d.pivotMode,
           collision: asset.collision ?? parsedWoa3d.collision,
           transform: asset.transform ?? parsedWoa3d.transform,
           material: asset.material ?? parsedWoa3d.material,
+          materials: resolvedModelMaterials,
+          textures: resolvedModelTextures,
+          animations: resolvedModelAnimations,
+          lod: resolvedModelLod,
+          physics: resolvedModelPhysics,
           sceneState: asset.sceneState ?? parsedWoa3d.sceneState,
           locked: asset.locked ?? parsedWoa3d.locked,
           hidden: asset.hidden ?? parsedWoa3d.hidden,
@@ -1336,6 +1404,8 @@ async function runBuildPipeline(
           ...asset,
           path: archivePath,
           contentType: resolvedContentType,
+          ...(effectiveModCategory ? { modCategory: effectiveModCategory } : {}),
+          supportedContentReferences: resolvedSupportedRefs,
           ownerId: ownerInfo?.ownerIds[0],
           ownerIds: ownerInfo?.ownerIds,
           schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
@@ -1352,7 +1422,8 @@ async function runBuildPipeline(
       type: asset.type === 'data' ? 'texture' : asset.type,
       assetType: resolvedAssetType,
       contentType: resolvedContentType,
-      ...(asset.modCategory ? { modCategory: asset.modCategory } : {}),
+      ...(effectiveModCategory ? { modCategory: effectiveModCategory } : {}),
+      ...(resolvedModelRefs ? { supportedContentReferences: resolvedModelRefs } : {}),
       ...(ownerInfo && ownerInfo.ownerIds.length > 0
         ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
         : {}),
@@ -1376,6 +1447,11 @@ async function runBuildPipeline(
       ...(asset.collision ? { collision: asset.collision } : {}),
       ...(asset.transform ? { transform: asset.transform } : {}),
       ...(asset.material ? { material: asset.material } : {}),
+      ...(resolvedModelMaterials?.length ? { materials: resolvedModelMaterials } : {}),
+      ...(resolvedModelTextures?.length ? { textures: resolvedModelTextures } : {}),
+      ...(resolvedModelAnimations?.length ? { animations: resolvedModelAnimations } : {}),
+      ...(resolvedModelLod ? { lod: resolvedModelLod } : {}),
+      ...(resolvedModelPhysics ? { physics: resolvedModelPhysics } : {}),
       ...(asset.extractedMaterials ? { extractedMaterials: asset.extractedMaterials } : {}),
       ...(asset.sceneState ? { sceneState: asset.sceneState } : {}),
       ...(asset.locked !== undefined ? { locked: asset.locked } : {}),
@@ -1388,7 +1464,7 @@ async function runBuildPipeline(
     });
   }
 
-  const standardDataFiles = new Set([
+  const regeneratedDataFiles = new Set([
     'data/assets.json',
     'data/items.json',
     'data/weapons.json',
@@ -1397,16 +1473,10 @@ async function runBuildPipeline(
     'data/monsters.json',
     'data/characters.json',
     'data/creatures.json',
-    'data/animals.json',
     'data/buildings.json',
-    'data/structures.json',
-    'data/biomes.json',
-    'data/blocks.json',
-    'data/resources.json',
     'data/quests.json',
     'data/recipes.json',
     'data/spawns.json',
-    'data/world_rules.json',
     'data/animations.json',
     'data/audio.json',
     'data/materials.json',
@@ -1467,7 +1537,7 @@ async function runBuildPipeline(
           const ownerInfo = assetOwnershipMap.get(mapped) ?? assetOwnershipMap.get(file.path);
           const fallbackCategory = spec?.category ?? 'texture';
           const fallbackSemantic: CanonicalContentType =
-            fallbackCategory === '3d-model' ? 'model' : fallbackCategory === 'audio' ? 'sound' : 'texture';
+            fallbackCategory === '3d-model' ? 'models_3d' : fallbackCategory === 'audio' ? 'sounds' : 'textures';
           const resolvedAssetType: 'model3d' | 'texture' | 'audio' =
             fallbackCategory === '3d-model' ? 'model3d' : fallbackCategory === 'audio' ? 'audio' : 'texture';
           assetManifestEntries.push({
@@ -1475,7 +1545,7 @@ async function runBuildPipeline(
             name: file.name,
             type: fallbackCategory,
             assetType: resolvedAssetType,
-            contentType: ownerInfo?.contentType ?? fallbackSemantic,
+            contentType: normalizeCanonicalContentType(ownerInfo?.contentType) ?? fallbackSemantic,
             ...(ownerInfo && ownerInfo.ownerIds.length > 0
               ? { ownerId: ownerInfo.ownerIds[0], ownerIds: ownerInfo.ownerIds }
               : {}),
@@ -1493,7 +1563,7 @@ async function runBuildPipeline(
       continue;
     }
 
-    if (standardDataFiles.has(file.path)) {
+    if (regeneratedDataFiles.has(file.path)) {
       // Standard data files are freshly serialized cleanly below
       continue;
     }
@@ -1505,6 +1575,11 @@ async function runBuildPipeline(
     ) {
       if (file.path.startsWith('localization/')) {
         localizationFiles.push(file.path);
+      } else {
+        const semanticKey = getSemanticContentTypeForFilePath(file.path);
+        if (semanticKey) {
+          activeRegistries[semanticKey] = file.path;
+        }
       }
       zipEntries.set(file.path, rewriteAudioRefsToSounds(file.content ?? ''));
       continue;
@@ -1519,7 +1594,6 @@ async function runBuildPipeline(
 
   // Generate standardized runtime data & localization files (only write non-empty collections)
   const builtAt = new Date().toISOString();
-  const activeRegistries: Record<string, string> = {};
   const compiledWorldSpawns = collectCompiledWorldSpawnRules(
     project.manifest.modId,
     contents
@@ -2226,16 +2300,20 @@ export async function diagnoseWoamodSpawnArchive(
     errors.push('Archive is missing mod.json / mod.manifest.json.');
   }
 
-  const entityFiles: Array<{ path: string; contentType: string; aliasOnly?: boolean }> = [
-    { path: 'data/items.json', contentType: 'item' },
-    { path: 'data/weapons.json', contentType: 'weapon' },
+  const entityFiles: Array<{ path: string; contentType: CanonicalContentType; aliasOnly?: boolean }> = [
+    { path: 'data/items.json', contentType: 'items' },
+    { path: 'data/weapons.json', contentType: 'weapons' },
     { path: 'data/armor.json', contentType: 'armor' },
-    { path: 'data/npcs.json', contentType: 'npc' },
-    { path: 'data/monsters.json', contentType: 'monster' },
-    { path: 'data/buildings.json', contentType: 'building' },
-    { path: 'data/world_objects.json', contentType: 'world_object' },
-    { path: 'data/characters.json', contentType: 'npc', aliasOnly: true },
-    { path: 'data/creatures.json', contentType: 'monster', aliasOnly: true },
+    { path: 'data/tools.json', contentType: 'tools' },
+    { path: 'data/npcs.json', contentType: 'npcs' },
+    { path: 'data/monsters.json', contentType: 'monsters' },
+    { path: 'data/buildings.json', contentType: 'buildings' },
+    { path: 'data/structures.json', contentType: 'structures' },
+    { path: 'data/decorations.json', contentType: 'decorations' },
+    { path: 'data/world_objects.json', contentType: 'decorations' },
+    { path: 'data/characters.json', contentType: 'characters', aliasOnly: true },
+    { path: 'data/creatures.json', contentType: 'creatures', aliasOnly: true },
+    { path: 'data/animals.json', contentType: 'animals', aliasOnly: true },
   ];
 
   const packagedEntityIds = new Set<string>();
@@ -2563,7 +2641,7 @@ export async function diagnoseWoamodSpawnArchive(
               spawnId: spawnDefId,
               ruleSource: 'spawn_definition',
               contentId: entityId,
-              contentType: 'spawn',
+              contentType: 'spawns',
               contentName: typeof r.name === 'string' ? r.name : undefined,
               enabled: true,
               mode: 'spawn_region',
@@ -2733,6 +2811,58 @@ async function diagnoseWoamodPackageInternal(
       }
       schemaVersion = parseSchemaVersionNumber(m.packageFormatVersion ?? m.schemaVersion) ?? undefined;
       scanJsonObjectForOsPaths(m, manifestFile.name, leakedOsPaths);
+
+      // Verify capabilities and game version bounds declared in runtime manifest
+      const capList = Array.isArray(m.requiredCapabilities)
+        ? m.requiredCapabilities.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim())
+        : [];
+      if (capList.length > 0) {
+        const capEval = evaluateModCompatibility({
+          manifest: {
+            supportedGameVersion: typeof m.supportedGameVersion === 'string' ? m.supportedGameVersion : CURRENT_GAME_VERSION,
+            minGameVersion: typeof m.minGameVersion === 'string' ? m.minGameVersion : undefined,
+            maxGameVersion: typeof m.maxGameVersion === 'string' ? m.maxGameVersion : undefined,
+            minimumGameVersion: typeof m.minimumGameVersion === 'string' ? m.minimumGameVersion : undefined,
+            maximumGameVersion: typeof m.maximumGameVersion === 'string' ? m.maximumGameVersion : undefined,
+            modApiVersion: typeof m.modApiVersion === 'string' ? m.modApiVersion : undefined,
+            minModApiVersion: typeof m.minModApiVersion === 'string' ? m.minModApiVersion : undefined,
+            requiredCapabilities: capList,
+          },
+          schemaVersion,
+        });
+        if (!capEval.capabilitiesCompatible) {
+          const unsupported = [
+            ...capEval.missingCapabilities,
+            ...capEval.unsupportedCapabilitiesForGameVersion,
+          ];
+          const supportedIds = new Set(
+            RUNTIME_CAPABILITY_MANIFEST.filter((c) => c.supportedByRuntime).map((c) => c.id)
+          );
+          const unimplemented = unsupported.filter((c) => !supportedIds.has(c));
+          pkgErrors.push(
+            `Mod requires unsupported runtime capabilities: ${(unimplemented.length > 0 ? unimplemented : unsupported).join(', ')}`
+          );
+        }
+      }
+
+      const rawMinVer =
+        (typeof m.minimumGameVersion === 'string' && m.minimumGameVersion.trim()) ||
+        (typeof m.minGameVersion === 'string' && m.minGameVersion.trim()) ||
+        '';
+      if (rawMinVer) {
+        const compatCheck = evaluateModCompatibility({
+          manifest: {
+            supportedGameVersion: typeof m.supportedGameVersion === 'string' ? m.supportedGameVersion : CURRENT_GAME_VERSION,
+            minGameVersion: rawMinVer,
+            minimumGameVersion: rawMinVer,
+            modApiVersion: typeof m.modApiVersion === 'string' ? m.modApiVersion : undefined,
+          },
+          schemaVersion,
+        });
+        if (!compatCheck.gameVersionCompatible) {
+          pkgErrors.push(...compatCheck.reasons);
+        }
+      }
     } catch {
       pkgErrors.push(`Malformed JSON in ${manifestFile.name}`);
     }
@@ -2966,11 +3096,23 @@ async function diagnoseWoamodPackageInternal(
     try {
       const parsedModel = parseAndValidateWoa3dContent(await modelFile.async('string'));
       const modelSemantic = parsedModel.contentType ?? parsedModel.modCategory;
-      for (const expectedType of expectedTypes) {
+      const expectedList = Array.from(expectedTypes);
+      for (const expectedType of expectedList) {
         if (!areSemanticContentTypesCompatible(modelSemantic, expectedType)) {
           pkgErrors.push(
-            `Model "${modelPath}" (${String(modelSemantic)}) is semantically incompatible with referencing content type "${expectedType}".`
+            `WOA3D_CATEGORY_MISMATCH: Model "${modelPath}" has modCategory "${parsedModel.modCategory}" (contentType: "${String(parsedModel.contentType ?? parsedModel.modCategory)}") but the referenced data expects "${expectedType}".`
           );
+        }
+      }
+      if (expectedList.length > 1) {
+        for (let i = 0; i < expectedList.length; i++) {
+          for (let j = i + 1; j < expectedList.length; j++) {
+            if (!areSemanticContentTypesCompatible(expectedList[i], expectedList[j])) {
+              pkgErrors.push(
+                `WOA3D_CATEGORY_MISMATCH: Model "${modelPath}" is shared by incompatible content types "${expectedList[i]}" and "${expectedList[j]}".`
+              );
+            }
+          }
         }
       }
     } catch {
@@ -3622,13 +3764,18 @@ export async function importModFromFile(file: File): Promise<ModProject> {
   const parsedGameVerObj = parseSupportedGameVersionInput(rawManifest.supportedGameVersion);
   const importedGameVersion = parsedGameVerObj.supportedGameVersion;
   const importedMinGameVersion =
+    (typeof rawManifest.minimumGameVersion === 'string' && rawManifest.minimumGameVersion.trim()) ||
     (typeof rawManifest.minGameVersion === 'string' && rawManifest.minGameVersion.trim()) ||
     parsedGameVerObj.minGameVersion ||
     MIN_SUPPORTED_GAME_VERSION;
   const importedMaxGameVersion =
+    (typeof rawManifest.maximumGameVersion === 'string' && rawManifest.maximumGameVersion.trim()
+      ? rawManifest.maximumGameVersion.trim()
+      : undefined) ??
     (typeof rawManifest.maxGameVersion === 'string' && rawManifest.maxGameVersion.trim()
       ? rawManifest.maxGameVersion.trim()
-      : undefined) ?? parsedGameVerObj.maxGameVersion;
+      : undefined) ??
+    parsedGameVerObj.maxGameVersion;
   const importedMinModApiVersion =
     typeof rawManifest.minModApiVersion === 'string' && rawManifest.minModApiVersion.trim()
       ? rawManifest.minModApiVersion.trim()
@@ -3653,7 +3800,9 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'minModApiVersion',
     'requiredCapabilities',
     'modCreatorVersion',
+    'gameVersion',
     'currentGameVersion',
+    'minSupportedGameVersion',
     'supportedGameVersions',
     'modId',
     'name',
@@ -3665,6 +3814,8 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'supportedGameVersion',
     'minGameVersion',
     'maxGameVersion',
+    'minimumGameVersion',
+    'maximumGameVersion',
     'minimumSupportedGameVersion',
     'maximumSupportedGameVersion',
     'maxGameVersionExclusive',
@@ -3841,6 +3992,16 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         const parsedWoa3d = parseAndValidateWoa3dContent(content);
         const assetId =
           manifestAsset?.id || parsedWoa3d.id || `asset_import_${assets.length + 1}`;
+        const normalizedModCat: AssetModCategory =
+          normalizeAssetModCategory(manifestAsset?.modCategory) ?? parsedWoa3d.modCategory;
+        const normalizedContentType =
+          normalizeCanonicalContentType(manifestAsset?.contentType) ??
+          normalizeCanonicalContentType(parsedWoa3d.contentType) ??
+          normalizeCanonicalContentType(normalizedModCat);
+        const supportedContentReferences =
+          manifestAsset?.supportedContentReferences?.length
+            ? manifestAsset.supportedContentReferences
+            : parsedWoa3d.supportedContentReferences;
         assets.push({
           id: assetId,
           name:
@@ -3849,15 +4010,9 @@ export async function importModFromFile(file: File): Promise<ModProject> {
             name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
           path: cleanPath,
           type: '3d-model',
-          ...(manifestAsset?.contentType || parsedWoa3d.contentType
-            ? {
-                contentType:
-                  normalizeCanonicalContentType(manifestAsset?.contentType) ??
-                  normalizeCanonicalContentType(parsedWoa3d.contentType) ??
-                  undefined,
-              }
-            : {}),
-          modCategory: manifestAsset?.modCategory ?? parsedWoa3d.modCategory,
+          ...(normalizedContentType ? { contentType: normalizedContentType } : {}),
+          ...(supportedContentReferences?.length ? { supportedContentReferences } : {}),
+          modCategory: normalizedModCat,
           preset: manifestAsset?.preset ?? parsedWoa3d.preset,
           originalFileName: manifestAsset?.originalFileName ?? name,
           isImported: manifestAsset?.isImported ?? false,
@@ -3869,6 +4024,21 @@ export async function importModFromFile(file: File): Promise<ModProject> {
           collision: manifestAsset?.collision ?? parsedWoa3d.collision,
           transform: manifestAsset?.transform ?? parsedWoa3d.transform,
           material: manifestAsset?.material ?? parsedWoa3d.material,
+          ...(manifestAsset?.materials ?? parsedWoa3d.materials
+            ? { materials: manifestAsset?.materials ?? parsedWoa3d.materials }
+            : {}),
+          ...(manifestAsset?.textures ?? parsedWoa3d.textures
+            ? { textures: manifestAsset?.textures ?? parsedWoa3d.textures }
+            : {}),
+          ...(manifestAsset?.animations ?? parsedWoa3d.animations
+            ? { animations: manifestAsset?.animations ?? parsedWoa3d.animations }
+            : {}),
+          ...(manifestAsset?.lod ?? parsedWoa3d.lod
+            ? { lod: manifestAsset?.lod ?? parsedWoa3d.lod }
+            : {}),
+          ...(manifestAsset?.physics ?? parsedWoa3d.physics
+            ? { physics: manifestAsset?.physics ?? parsedWoa3d.physics }
+            : {}),
           ...(manifestAsset?.sceneState ?? parsedWoa3d.sceneState
             ? { sceneState: manifestAsset?.sceneState ?? parsedWoa3d.sceneState }
             : {}),
@@ -3943,12 +4113,18 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         durationSeconds = await inspectAudioBlob(new Blob([buf], { type: mimeType }));
       }
 
+      const importedBinaryModCat = normalizeAssetModCategory(manifestAsset?.modCategory);
+      const importedBinaryContentType = normalizeCanonicalContentType(manifestAsset?.contentType);
       assets.push({
         id: assetId,
         name: manifestAsset?.name || name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
         path: cleanPath,
         type: manifestAsset?.type ?? spec.category,
-        ...(manifestAsset?.modCategory ? { modCategory: manifestAsset.modCategory } : {}),
+        ...(importedBinaryContentType ? { contentType: importedBinaryContentType } : {}),
+        ...(importedBinaryModCat ? { modCategory: importedBinaryModCat } : {}),
+        ...(manifestAsset?.supportedContentReferences?.length
+          ? { supportedContentReferences: manifestAsset.supportedContentReferences }
+          : {}),
         blobKey,
         mimeType,
         originalFileName: manifestAsset?.originalFileName ?? name,
@@ -3977,6 +4153,11 @@ export async function importModFromFile(file: File): Promise<ModProject> {
           emissiveIntensity: 0.25,
           wireframe: false,
         },
+        ...(manifestAsset?.materials?.length ? { materials: manifestAsset.materials } : {}),
+        ...(manifestAsset?.textures?.length ? { textures: manifestAsset.textures } : {}),
+        ...(manifestAsset?.animations?.length ? { animations: manifestAsset.animations } : {}),
+        ...(manifestAsset?.lod ? { lod: manifestAsset.lod } : {}),
+        ...(manifestAsset?.physics ? { physics: manifestAsset.physics } : {}),
         ...(manifestAsset?.sceneState ? { sceneState: manifestAsset.sceneState } : {}),
         ...(manifestAsset?.locked !== undefined ? { locked: manifestAsset.locked } : {}),
         ...(manifestAsset?.hidden !== undefined ? { hidden: manifestAsset.hidden } : {}),

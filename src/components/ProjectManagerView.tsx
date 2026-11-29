@@ -14,6 +14,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuItem } from '@/src/components/common/ContextMenu';
+import {
+  CURRENT_GAME_VERSION,
+  MIN_SUPPORTED_GAME_VERSION,
+  assessManifestCompatibilityAndMigration,
+} from '@/src/core/api/woaModApiSpec';
 import { validateModId } from '@/src/core/project/modScaffolder';
 import { useI18n } from '@/src/i18n';
 import {
@@ -303,6 +308,20 @@ export const ProjectManagerView: React.FC<ProjectManagerViewProps> = ({
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               {t('projects.subtitle')}
             </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+              <span>
+                {t('compat.currentGameVersion')}:{' '}
+                <strong dir="ltr" className="font-mono text-slate-900 dark:text-slate-100">
+                  {CURRENT_GAME_VERSION}
+                </strong>
+              </span>
+              <span>
+                {t('compat.minSupportedGameVersion')}:{' '}
+                <strong dir="ltr" className="font-mono text-slate-900 dark:text-slate-100">
+                  {MIN_SUPPORTED_GAME_VERSION}
+                </strong>
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -466,22 +485,40 @@ export const ProjectManagerView: React.FC<ProjectManagerViewProps> = ({
                         </button>
                       </div>
 
-                      <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
-                        <span className="truncate">
-                          <span dir="ltr" className="font-mono text-[11px]">
-                            {t('projects.gameVerBadge', {
-                              version: proj.manifest.supportedGameVersion,
-                            })}
-                          </span>{' '}
-                          ·{' '}
-                          {proj.manifest.categories
-                            .map((c) => translateCategory(c))
-                            .join(' · ')}
-                        </span>
-                        <span className="tabular-nums text-[11px]">
-                          {formatDate(proj.lastOpenedAt)}
-                        </span>
-                      </div>
+                      {(() => {
+                        const compat = assessManifestCompatibilityAndMigration(proj.manifest);
+                        return (
+                          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span dir="ltr" className="font-mono text-[11px]">
+                                {compat.declaredMinGameVersion} · {compat.declaredTargetGameVersion || '—'} · {compat.declaredMaxGameVersion}
+                              </span>
+                              <span
+                                className={`font-semibold text-[11px] ${
+                                  compat.status === 'error'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : compat.status === 'migration_recommended'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                ({compat.status === 'error'
+                                  ? t('compat.statusError')
+                                  : compat.status === 'migration_recommended'
+                                    ? t('compat.statusMigrationRecommended')
+                                    : t('compat.statusCompatible')})
+                              </span>
+                              {' · '}
+                              {proj.manifest.categories
+                                .map((c) => translateCategory(c))
+                                .join(' · ')}
+                            </span>
+                            <span className="tabular-nums text-[11px]">
+                              {formatDate(proj.lastOpenedAt)}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
                         <button
@@ -596,12 +633,34 @@ export const ProjectManagerView: React.FC<ProjectManagerViewProps> = ({
                             >
                               v{proj.manifest.version}
                             </td>
-                            <td
-                              dir="ltr"
-                              className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap text-start"
-                            >
-                              {proj.manifest.supportedGameVersion}
-                            </td>
+                            {(() => {
+                              const compat = assessManifestCompatibilityAndMigration(proj.manifest);
+                              return (
+                                <td
+                                  dir="ltr"
+                                  className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap text-start"
+                                >
+                                  <div className="font-mono text-[11px]">
+                                    {compat.declaredMinGameVersion} / {compat.declaredTargetGameVersion || '—'} / {compat.declaredMaxGameVersion}
+                                  </div>
+                                  <div
+                                    className={`text-[10px] font-semibold ${
+                                      compat.status === 'error'
+                                        ? 'text-red-600 dark:text-red-400'
+                                        : compat.status === 'migration_recommended'
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    {compat.status === 'error'
+                                      ? t('compat.statusError')
+                                      : compat.status === 'migration_recommended'
+                                        ? t('compat.statusMigrationRecommended')
+                                        : t('compat.statusCompatible')}
+                                  </div>
+                                </td>
+                              );
+                            })()}
                             <td className="py-3.5 px-4 text-xs text-slate-500 dark:text-slate-400">
                               {proj.manifest.categories
                                 .map((c) => translateCategory(c))

@@ -17,13 +17,15 @@ import {
   WOA_MOD_API_VERSION,
   WOA_PACKAGE_FORMAT_VERSION,
   buildModCompatibilityInfo,
+  compareGameVersions,
   enumeratePatchVersionsInRange,
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
   parseSupportedGameVersionInput,
   resolveModGameVersionRange,
+  validateMaxGameVersion,
 } from '@/src/core/api/woaModApiSpec';
-import { APP_VERSION } from '@/src/core/version';
+import { APP_VERSION, getBuildMetadata } from '@/src/core/version';
 import {
   computeSha256Hex,
   extractGltfAssetDependencies,
@@ -1002,8 +1004,14 @@ function buildRuntimeModJson(
 
   const range = compatibility.compatibilityRange ?? resolveModGameVersionRange(manifest);
   const supportedGameVersions = enumeratePatchVersionsInRange(range.min, range.max);
-  const explicitMax =
-    manifest.maximumGameVersion?.trim() || manifest.maxGameVersion?.trim();
+  if (
+    compareGameVersions(manifest.supportedGameVersion, CURRENT_GAME_VERSION) > 0 ||
+    compareGameVersions(range.max, CURRENT_GAME_VERSION) > 0
+  ) {
+    throw new Error(
+      `Cannot emit mod.json with target/max game version above current World of Adventure version ${CURRENT_GAME_VERSION}.`
+    );
+  }
 
   return JSON.stringify(
     {
@@ -1028,14 +1036,16 @@ function buildRuntimeModJson(
       ...(localized ? { localized } : {}),
       ...(manifest.translations ? { translations: manifest.translations } : {}),
       supportedGameVersion: manifest.supportedGameVersion,
+      targetGameVersion: manifest.supportedGameVersion,
       minGameVersion: range.min,
       minimumGameVersion: range.min,
       maxGameVersion: range.max,
-      ...(explicitMax ? { maximumGameVersion: explicitMax } : {}),
+      maximumGameVersion: range.max,
       minimumSupportedGameVersion: range.min,
       maximumSupportedGameVersion: range.max,
       maxGameVersionExclusive: range.maxExclusive,
       compatibilityRange: range,
+      buildMetadata: getBuildMetadata(),
       requiredCapabilities: compatibility.requiredCapabilities ?? [],
       categories: manifest.categories,
       ...(manifest.templateId ? { templateId: manifest.templateId } : {}),
@@ -1823,7 +1833,9 @@ async function runBuildPipeline(
         $schema: 'woa.compatibility.v1',
         modId: project.manifest.modId,
         version: project.manifest.version,
+        targetGameVersion: project.manifest.supportedGameVersion,
         ...compatibility,
+        buildMetadata: getBuildMetadata(),
         backwardCompatibilityNotes:
           'Maintains .woamod v1 manifest keys and directory hierarchy alongside Mod API v1 extended registries.',
       },
@@ -2802,6 +2814,15 @@ async function diagnoseWoamodPackageInternal(
 
   let version = expectedProject?.manifest.version ?? '';
   let schemaVersion: number | undefined;
+  let diagCurrentGameVersion: string | undefined = CURRENT_GAME_VERSION;
+  let diagMinSupportedGameVersion: string | undefined = MIN_SUPPORTED_GAME_VERSION;
+  let diagSupportedGameVersion: string | undefined;
+  let diagTargetGameVersion: string | undefined;
+  let diagMinGameVersion: string | undefined;
+  let diagMaxGameVersion: string | undefined;
+  let diagModCreatorVersion: string | undefined;
+  let diagModApiVersion: string | undefined;
+  let diagGameVersionSource: string | undefined;
   const manifestFile = zip.file('mod.json') ?? zip.file('mod.manifest.json');
   if (manifestFile) {
     try {
@@ -2810,6 +2831,28 @@ async function diagnoseWoamodPackageInternal(
         version = m.version.trim();
       }
       schemaVersion = parseSchemaVersionNumber(m.packageFormatVersion ?? m.schemaVersion) ?? undefined;
+      if (typeof m.currentGameVersion === 'string' && m.currentGameVersion.trim()) {
+        diagCurrentGameVersion = m.currentGameVersion.trim();
+      }
+      if (typeof m.minSupportedGameVersion === 'string' && m.minSupportedGameVersion.trim()) {
+        diagMinSupportedGameVersion = m.minSupportedGameVersion.trim();
+      }
+      if (typeof m.modCreatorVersion === 'string' && m.modCreatorVersion.trim()) {
+        diagModCreatorVersion = m.modCreatorVersion.trim();
+      }
+      if (typeof m.modApiVersion === 'string' && m.modApiVersion.trim()) {
+        diagModApiVersion = m.modApiVersion.trim();
+      }
+      if (
+        m.buildMetadata &&
+        typeof m.buildMetadata === 'object' &&
+        !Array.isArray(m.buildMetadata) &&
+        typeof (m.buildMetadata as Record<string, unknown>).gameVersionSource === 'string'
+      ) {
+        diagGameVersionSource = String(
+          (m.buildMetadata as Record<string, unknown>).gameVersionSource
+        );
+      }
       scanJsonObjectForOsPaths(m, manifestFile.name, leakedOsPaths);
 
       // Verify capabilities and game version bounds declared in runtime manifest
@@ -2845,22 +2888,53 @@ async function diagnoseWoamodPackageInternal(
         }
       }
 
+      const rawTargetVer =
+        (typeof m.supportedGameVersion === 'string' && m.supportedGameVersion.trim()) ||
+        (typeof m.targetGameVersion === 'string' && m.targetGameVersion.trim()) ||
+        '';
       const rawMinVer =
         (typeof m.minimumGameVersion === 'string' && m.minimumGameVersion.trim()) ||
         (typeof m.minGameVersion === 'string' && m.minGameVersion.trim()) ||
-        '';
-      if (rawMinVer) {
+        undefined;
+      const rawMaxVer =
+        (typeof m.maximumGameVersion === 'string' && m.maximumGameVersion.trim()) ||
+        (typeof m.maxGameVersion === 'string' && m.maxGameVersion.trim()) ||
+        undefined;
+      diagSupportedGameVersion = rawTargetVer || undefined;
+      diagTargetGameVersion =
+        (typeof m.targetGameVersion === 'string' && m.targetGameVersion.trim()) ||
+        rawTargetVer ||
+        undefined;
+      diagMinGameVersion = rawMinVer;
+      diagMaxGameVersion = rawMaxVer;
+      if (!rawTargetVer) {
+        pkgErrors.push('mod.json is missing supportedGameVersion.');
+      } else {
         const compatCheck = evaluateModCompatibility({
           manifest: {
-            supportedGameVersion: typeof m.supportedGameVersion === 'string' ? m.supportedGameVersion : CURRENT_GAME_VERSION,
+            supportedGameVersion: rawTargetVer,
             minGameVersion: rawMinVer,
             minimumGameVersion: rawMinVer,
+            maxGameVersion: rawMaxVer,
+            maximumGameVersion: rawMaxVer,
             modApiVersion: typeof m.modApiVersion === 'string' ? m.modApiVersion : undefined,
+            minModApiVersion: typeof m.minModApiVersion === 'string' ? m.minModApiVersion : undefined,
           },
           schemaVersion,
         });
         if (!compatCheck.gameVersionCompatible) {
           pkgErrors.push(...compatCheck.reasons);
+        }
+        if (rawMaxVer) {
+          const maxCheck = validateMaxGameVersion(
+            rawMaxVer,
+            rawTargetVer,
+            MIN_SUPPORTED_GAME_VERSION,
+            CURRENT_GAME_VERSION
+          );
+          if (!maxCheck.valid && maxCheck.error) {
+            pkgErrors.push(maxCheck.error);
+          }
         }
       }
     } catch {
@@ -3280,6 +3354,15 @@ async function diagnoseWoamodPackageInternal(
     modName: resolvedModName,
     version,
     schemaVersion,
+    currentGameVersion: diagCurrentGameVersion,
+    minSupportedGameVersion: diagMinSupportedGameVersion,
+    supportedGameVersion: diagSupportedGameVersion,
+    targetGameVersion: diagTargetGameVersion,
+    minGameVersion: diagMinGameVersion,
+    maxGameVersion: diagMaxGameVersion,
+    modCreatorVersion: diagModCreatorVersion,
+    modApiVersion: diagModApiVersion,
+    gameVersionSource: diagGameVersionSource,
     contentCounts,
     assetCounts: {
       total: totalAssetFiles,
@@ -3638,7 +3721,7 @@ export async function importModFromFile(file: File): Promise<ModProject> {
         parsed.translations?.description ?? localized?.description
       );
       const parsedVer = parseSupportedGameVersionInput(parsed.supportedGameVersion);
-      return createModProject({
+      const importedProj = createModProject({
         modId: safeModId,
         name: mergedName.value,
         nameAr: mergedName.translations?.ar,
@@ -3659,6 +3742,13 @@ export async function importModFromFile(file: File): Promise<ModProject> {
           : {}),
         categories: parsed.categories?.length ? parsed.categories : ['Items'],
       });
+      if (!parsed.maxGameVersion && !parsedVer.maxGameVersion) {
+        delete importedProj.manifest.maxGameVersion;
+      }
+      if (!parsed.minGameVersion && !parsedVer.minGameVersion) {
+        delete importedProj.manifest.minGameVersion;
+      }
+      return importedProj;
     }
     throw new Error(t('builder.errInvalidJsonImport'));
   }
@@ -3812,6 +3902,7 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'localized',
     'translations',
     'supportedGameVersion',
+    'targetGameVersion',
     'minGameVersion',
     'maxGameVersion',
     'minimumGameVersion',
@@ -3820,6 +3911,8 @@ export async function importModFromFile(file: File): Promise<ModProject> {
     'maximumSupportedGameVersion',
     'maxGameVersionExclusive',
     'compatibilityRange',
+    'buildMetadata',
+    'gameVersionSource',
     'categories',
     'entryPoint',
     'templateId',

@@ -78,7 +78,7 @@ import {
 } from '@/src/core/project/modScaffolder';
 import { getAssetBlobRecord } from '@/src/core/storage/modRepository';
 import { isBlockedExecutableFile } from '@/src/core/security/importGuard';
-import { APP_VERSION } from '@/src/core/version';
+import { APP_VERSION, GAME_COMPATIBILITY_CONFIG } from '@/src/core/version';
 import {
   ContentKind,
   ContentValidationIssue,
@@ -709,9 +709,10 @@ export async function validateModProject(
     });
   }
 
-  // Supported game version check (authoritative SemVer >= MIN_SUPPORTED_GAME_VERSION; current: CURRENT_GAME_VERSION)
+  // Supported game version check (authoritative SemVer >= MIN_SUPPORTED_GAME_VERSION and <= CURRENT_GAME_VERSION)
   const gameVer = manifest.supportedGameVersion?.trim() ?? '';
   const gameVerResult = validateSupportedGameVersion(gameVer);
+  let emittedTargetAheadError = false;
   if (!gameVer) {
     pushIssue('error', 'MISSING_GAME_VERSION', 'manifest', {
       file: activeManifestFile,
@@ -725,30 +726,48 @@ export async function validateModProject(
       targetType: 'manifest',
     });
   } else if (!gameVerResult.valid) {
-    pushIssue('error', 'UNSUPPORTED_GAME_VERSION', 'manifest', {
-      file: activeManifestFile,
-      object: manifest.name || t('validator.obj.manifest'),
-      property: 'supportedGameVersion',
-      problem:
-        gameVerResult.code === 'below_minimum'
-          ? t('validator.legacyGameVerProblem', {
-              version: gameVer,
-              minGameVer: MIN_SUPPORTED_GAME_VERSION,
-              currentGameVer: CURRENT_GAME_VERSION,
-            })
-          : t('validator.unsupportedGameVerProblem', { version: gameVer }),
-      suggestion:
-        gameVerResult.code === 'below_minimum'
-          ? t('validator.legacyGameVerSuggestion', {
-              minGameVer: MIN_SUPPORTED_GAME_VERSION,
-              currentGameVer: CURRENT_GAME_VERSION,
-            })
-          : t('validator.unsupportedGameVerSuggestion', {
-              minGameVer: MIN_SUPPORTED_GAME_VERSION,
-              currentGameVer: CURRENT_GAME_VERSION,
-            }),
-      targetType: 'manifest',
-    });
+    if (gameVerResult.code === 'above_current') {
+      emittedTargetAheadError = true;
+      pushIssue('error', 'TARGET_GAME_VERSION_AHEAD_OF_CURRENT', 'manifest', {
+        file: activeManifestFile,
+        object: manifest.name || t('validator.obj.manifest'),
+        property: 'supportedGameVersion',
+        problem: t('validator.targetAheadProblem', {
+          targetGameVer: gameVer,
+          currentGameVer: CURRENT_GAME_VERSION,
+        }),
+        suggestion: t('validator.targetAheadSuggestion', {
+          currentGameVer: CURRENT_GAME_VERSION,
+          minGameVer: MIN_SUPPORTED_GAME_VERSION,
+        }),
+        targetType: 'manifest',
+      });
+    } else {
+      pushIssue('error', 'UNSUPPORTED_GAME_VERSION', 'manifest', {
+        file: activeManifestFile,
+        object: manifest.name || t('validator.obj.manifest'),
+        property: 'supportedGameVersion',
+        problem:
+          gameVerResult.code === 'below_minimum'
+            ? t('validator.legacyGameVerProblem', {
+                version: gameVer,
+                minGameVer: MIN_SUPPORTED_GAME_VERSION,
+                currentGameVer: CURRENT_GAME_VERSION,
+              })
+            : t('validator.unsupportedGameVerProblem', { version: gameVer }),
+        suggestion:
+          gameVerResult.code === 'below_minimum'
+            ? t('validator.legacyGameVerSuggestion', {
+                minGameVer: MIN_SUPPORTED_GAME_VERSION,
+                currentGameVer: CURRENT_GAME_VERSION,
+              })
+            : t('validator.unsupportedGameVerSuggestion', {
+                minGameVer: MIN_SUPPORTED_GAME_VERSION,
+                currentGameVer: CURRENT_GAME_VERSION,
+              }),
+        targetType: 'manifest',
+      });
+    }
   }
 
   const minGameVer =
@@ -757,10 +776,15 @@ export async function validateModProject(
     const minGameVerResult = validateSupportedGameVersion(minGameVer);
     const parsedMinTuple = parseSemverTuple(minGameVer);
     const parsedCurrTuple = parseSemverTuple(CURRENT_GAME_VERSION);
+    const parsedTargetTuple = gameVer ? parseSemverTuple(gameVer) : null;
     const exceedsCurrent =
       parsedMinTuple !== null &&
       parsedCurrTuple !== null &&
       compareSemver(parsedMinTuple, parsedCurrTuple) > 0;
+    const exceedsTarget =
+      parsedMinTuple !== null &&
+      parsedTargetTuple !== null &&
+      compareSemver(parsedMinTuple, parsedTargetTuple) > 0;
     if (!minGameVerResult.valid || exceedsCurrent) {
       pushIssue('error', 'UNSUPPORTED_GAME_VERSION', 'manifest', {
         file: activeManifestFile,
@@ -781,24 +805,53 @@ export async function validateModProject(
         }),
         targetType: 'manifest',
       });
+    } else if (exceedsTarget) {
+      pushIssue('error', 'INVALID_GAME_VERSION_RANGE', 'manifest', {
+        file: activeManifestFile,
+        object: manifest.name || t('validator.obj.manifest'),
+        property: manifest.minimumGameVersion?.trim() ? 'minimumGameVersion' : 'minGameVersion',
+        problem: t('validator.invalidRangeMinAboveTargetProblem', {
+          minGameVer,
+          targetGameVer: gameVer,
+        }),
+        suggestion: t('validator.invalidRangeMinAboveTargetSuggestion', {
+          minSupported: MIN_SUPPORTED_GAME_VERSION,
+          currentGameVer: CURRENT_GAME_VERSION,
+        }),
+        targetType: 'manifest',
+      });
     }
   }
 
   const maxGameVer =
     (manifest.maximumGameVersion?.trim() || manifest.maxGameVersion?.trim()) ?? '';
   if (maxGameVer) {
+    const baseline =
+      gameVer && minGameVer && parseSemverTuple(gameVer) && parseSemverTuple(minGameVer)
+        ? compareSemver(parseSemverTuple(gameVer)!, parseSemverTuple(minGameVer)!) >= 0
+          ? gameVer
+          : minGameVer
+        : gameVer || minGameVer || MIN_SUPPORTED_GAME_VERSION;
     const maxCheck = validateMaxGameVersion(
       maxGameVer,
-      gameVer || minGameVer || MIN_SUPPORTED_GAME_VERSION
+      baseline,
+      MIN_SUPPORTED_GAME_VERSION,
+      CURRENT_GAME_VERSION
     );
     if (!maxCheck.valid) {
       pushIssue('error', 'INVALID_MAX_GAME_VERSION', 'manifest', {
         file: activeManifestFile,
         object: manifest.name || t('validator.obj.manifest'),
         property: manifest.maximumGameVersion?.trim() ? 'maximumGameVersion' : 'maxGameVersion',
-        problem: t('validator.invalidMaxGameVerProblem', {
-          version: maxGameVer,
-        }),
+        problem:
+          maxCheck.code === 'above_current'
+            ? t('validator.invalidMaxAboveCurrentProblem', {
+                version: maxGameVer,
+                currentGameVer: CURRENT_GAME_VERSION,
+              })
+            : t('validator.invalidMaxGameVerProblem', {
+                version: maxGameVer,
+              }),
         suggestion: t('validator.invalidMaxGameVerSuggestion', {
           currentGameVer: CURRENT_GAME_VERSION,
         }),
@@ -3382,8 +3435,8 @@ export async function validateModProject(
     }
   );
 
-  if (gameVer && gameVerResult.valid && !compatEval.gameVersionCompatible) {
-    pushIssue('warning', 'TARGET_GAME_VERSION_AHEAD_OF_CURRENT', 'manifest', {
+  if (!emittedTargetAheadError && gameVer && gameVerResult.valid && !compatEval.gameVersionCompatible) {
+    pushIssue('error', 'TARGET_GAME_VERSION_AHEAD_OF_CURRENT', 'manifest', {
       file: activeManifestFile,
       object: manifest.name || t('validator.obj.manifest'),
       property: 'supportedGameVersion',
@@ -3512,6 +3565,10 @@ export async function validateModProject(
       (manifest.packageFormatVersion && isSupportedContentSchemaVersion(manifest.packageFormatVersion)
         ? parseSchemaVersionNumber(manifest.packageFormatVersion) ?? CURRENT_MOD_CONTENT_SCHEMA_VERSION
         : CURRENT_MOD_CONTENT_SCHEMA_VERSION),
+    gameVersionSource: GAME_COMPATIBILITY_CONFIG.gameVersionSource,
+    ...(GAME_COMPATIBILITY_CONFIG.builtAt
+      ? { builtAt: GAME_COMPATIBILITY_CONFIG.builtAt }
+      : {}),
     timestamp: new Date().toISOString(),
     durationMs: Math.max(8, Math.round(performance.now() - start)),
     errorCount,

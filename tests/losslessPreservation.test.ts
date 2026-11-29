@@ -1,3 +1,4 @@
+import '../scripts/load-dev-game-version.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';

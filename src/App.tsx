@@ -14,6 +14,7 @@ import { AppView, TopBar } from '@/src/components/TopBar';
 import { WorkspaceView } from '@/src/components/WorkspaceView';
 import {
   CURRENT_MOD_CONTENT_SCHEMA_VERSION,
+  assessManifestCompatibilityAndMigration,
 } from '@/src/core/api/woaModApiSpec';
 import {
   deriveAssetModCategoryFromContext,
@@ -431,6 +432,24 @@ export default function App() {
         modId: touched.manifest.modId,
       })
     );
+    const openCompat = assessManifestCompatibilityAndMigration(touched.manifest);
+    if (openCompat.status === 'error') {
+      appendLog(
+        'error',
+        'Compatibility',
+        openCompat.errors[0] ?? t('compat.migrationErrorTitle')
+      );
+    } else if (openCompat.status === 'migration_recommended') {
+      appendLog(
+        'warn',
+        'Compatibility',
+        t('compat.migrationDescOlder', {
+          target: openCompat.declaredTargetGameVersion || openCompat.minSupportedGameVersion,
+          min: openCompat.minSupportedGameVersion,
+          current: openCompat.currentGameVersion,
+        })
+      );
+    }
   };
 
   const handleImportProjectFile = async (file: File) => {
@@ -454,6 +473,24 @@ export default function App() {
         modId: imported.manifest.modId,
       })
     );
+    const importCompat = assessManifestCompatibilityAndMigration(imported.manifest);
+    if (importCompat.status === 'error') {
+      appendLog(
+        'error',
+        'Compatibility',
+        importCompat.errors[0] ?? t('compat.migrationErrorTitle')
+      );
+    } else if (importCompat.status === 'migration_recommended') {
+      appendLog(
+        'warn',
+        'Compatibility',
+        t('compat.migrationDescOlder', {
+          target: importCompat.declaredTargetGameVersion || importCompat.minSupportedGameVersion,
+          min: importCompat.minSupportedGameVersion,
+          current: importCompat.currentGameVersion,
+        })
+      );
+    }
   };
 
   const handleDuplicateProject = async (project: ModProject) => {
@@ -1850,6 +1887,7 @@ export default function App() {
             settings.autoBackupOnBuild ? handleBeforeBuildBackup : undefined
           }
           onBuildComplete={handleRecordBuildComplete}
+          onUpdateManifest={handleUpdateManifest}
           onInspectIssue={handleInspectIssueFromBuild}
           onLog={appendLog}
         />

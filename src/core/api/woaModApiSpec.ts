@@ -1,7 +1,13 @@
-import { GAME_COMPATIBILITY_CONFIG } from '@/src/core/version';
+import {
+  GAME_COMPATIBILITY_CONFIG,
+  getBuildMetadata,
+  normalizeGameVersionTag,
+} from '@/src/core/version';
 import { t } from '@/src/i18n';
 import type { ModContentDatabase } from '@/src/types/content';
 import type { AssetModCategory, GameVersionRangeSpec, ModCapabilityCompatibilitySummary, ModCompatibilityInfo, ModManifest, TargetPlatform } from '@/src/types/mod';
+
+export { getBuildMetadata, normalizeGameVersionTag };
 
 export const CANONICAL_CONTENT_TYPES = [
   'items',
@@ -389,11 +395,14 @@ export const MIN_SUPPORTED_GAME_VERSION: string =
 export const DEFAULT_GAME_VERSION: string = CURRENT_GAME_VERSION;
 
 export const WOA_MOD_API_SCHEMA = 'woa.mod-api.v1';
-export const WOA_MOD_API_VERSION = '1.0.0';
-export const WOA_PACKAGE_FORMAT_VERSION = 2;
-export const WOA_COMPATIBLE_PACKAGE_FORMATS = [1, 2] as const;
-export const CURRENT_MOD_CONTENT_SCHEMA_VERSION = 2;
-export const SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS = [1, 2] as const;
+export const WOA_MOD_API_VERSION: string = GAME_COMPATIBILITY_CONFIG.modApiVersion;
+export const WOA_PACKAGE_FORMAT_VERSION: number = GAME_COMPATIBILITY_CONFIG.packageFormatVersion;
+export const WOA_COMPATIBLE_PACKAGE_FORMATS =
+  GAME_COMPATIBILITY_CONFIG.compatiblePackageFormats;
+export const CURRENT_MOD_CONTENT_SCHEMA_VERSION: number =
+  GAME_COMPATIBILITY_CONFIG.contentSchemaVersion;
+export const SUPPORTED_MOD_CONTENT_SCHEMA_VERSIONS =
+  GAME_COMPATIBILITY_CONFIG.supportedContentSchemaVersions;
 
 export interface ParsedGameVersion {
   major: number;
@@ -404,7 +413,7 @@ export interface ParsedGameVersion {
 
 export interface GameVersionValidationResult {
   valid: boolean;
-  code?: 'missing' | 'invalid_format' | 'below_minimum';
+  code?: 'missing' | 'invalid_format' | 'below_minimum' | 'above_current';
   error?: string;
   parsed?: ParsedGameVersion;
 }
@@ -575,10 +584,7 @@ export function resolveModGameVersionRange(
   if (explicitMax && parseGameVersion(explicitMax)) {
     resolvedMax = explicitMax;
   } else {
-    resolvedMax =
-      compareGameVersions(resolvedTarget, baselineCurrent) >= 0
-        ? resolvedTarget
-        : baselineCurrent;
+    resolvedMax = baselineCurrent;
   }
   if (compareGameVersions(resolvedMax, resolvedMin) < 0) {
     resolvedMax = resolvedMin;
@@ -787,6 +793,12 @@ export function evaluateModCompatibility(
         `Mod target game version ${modTargetRaw} is below host minimum supported version ${hostMin}.`
       );
     }
+    if (compareGameVersionTuples(parsedModMin, parsedTarget) > 0) {
+      gameVersionCompatible = false;
+      reasons.push(
+        `Mod minimum game version ${modMinRaw} cannot exceed target game version ${modTargetRaw}.`
+      );
+    }
     if (compareGameVersionTuples(parsedModMin, parsedHostCurrent) > 0) {
       gameVersionCompatible = false;
       reasons.push(
@@ -799,15 +811,28 @@ export function evaluateModCompatibility(
         `Mod targets World of Adventure ${modTargetRaw}, which is newer than current game version ${hostCurrent}.`
       );
     }
-    if (
-      hostContext?.enforceStrictMaxGameVersion &&
-      parsedExplicitMax &&
-      compareGameVersionTuples(parsedHostCurrent, parsedExplicitMax) > 0
-    ) {
-      gameVersionCompatible = false;
-      reasons.push(
-        `Host game version ${hostCurrent} exceeds mod maximum supported version ${modExplicitMax}.`
-      );
+    if (parsedExplicitMax) {
+      if (compareGameVersionTuples(parsedExplicitMax, parsedModMin) < 0) {
+        gameVersionCompatible = false;
+        reasons.push(
+          `Mod maximum game version ${modExplicitMax} cannot be lower than minimum version ${modMinRaw}.`
+        );
+      }
+      if (compareGameVersionTuples(parsedExplicitMax, parsedTarget) < 0) {
+        gameVersionCompatible = false;
+        reasons.push(
+          `Mod maximum game version ${modExplicitMax} cannot be lower than target version ${modTargetRaw}.`
+        );
+      }
+      if (
+        hostContext?.enforceStrictMaxGameVersion &&
+        compareGameVersionTuples(parsedHostCurrent, parsedExplicitMax) > 0
+      ) {
+        gameVersionCompatible = false;
+        reasons.push(
+          `Host game version ${hostCurrent} exceeds mod maximum supported version ${modExplicitMax}.`
+        );
+      }
     }
   }
 
@@ -870,7 +895,8 @@ export function evaluateModCompatibility(
 
 export function validateSupportedGameVersion(
   version: string | undefined | null,
-  minSupportedVersion = MIN_SUPPORTED_GAME_VERSION
+  minSupportedVersion = MIN_SUPPORTED_GAME_VERSION,
+  currentGameVersion = CURRENT_GAME_VERSION
 ): GameVersionValidationResult {
   const trimmed = (version ?? '').trim();
   if (!trimmed) {
@@ -897,16 +923,99 @@ export function validateSupportedGameVersion(
       parsed,
     };
   }
+  const currentTuple = parseGameVersion(currentGameVersion);
+  if (currentTuple && compareGameVersionTuples(parsed, currentTuple) > 0) {
+    return {
+      valid: false,
+      code: 'above_current',
+      error: t('createMod.errGameVersionAboveCurrent', {
+        version: trimmed,
+        currentVersion: currentGameVersion,
+      }),
+      parsed,
+    };
+  }
+  return { valid: true, parsed };
+}
+
+export function validateMinGameVersion(
+  minVersion: string | undefined | null,
+  targetVersion?: string | null,
+  minSupportedVersion = MIN_SUPPORTED_GAME_VERSION,
+  currentGameVersion = CURRENT_GAME_VERSION
+): {
+  valid: boolean;
+  code?: 'missing' | 'invalid_format' | 'below_minimum' | 'above_current' | 'above_target';
+  error?: string;
+  parsed?: ParsedGameVersion;
+} {
+  const trimmed = (minVersion ?? '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      code: 'missing',
+      error: t('createMod.errMinInvalid', {
+        min: minSupportedVersion,
+        current: currentGameVersion,
+      }),
+    };
+  }
+  const parsed = parseGameVersion(trimmed);
+  if (!parsed) {
+    return {
+      valid: false,
+      code: 'invalid_format',
+      error: t('createMod.errMinInvalid', {
+        min: minSupportedVersion,
+        current: currentGameVersion,
+      }),
+    };
+  }
+  const minTuple = parseGameVersion(minSupportedVersion) ?? MIN_GAME_VERSION_TUPLE;
+  if (compareGameVersionTuples(parsed, minTuple) < 0) {
+    return {
+      valid: false,
+      code: 'below_minimum',
+      error: t('createMod.errGameVersionMin'),
+      parsed,
+    };
+  }
+  const currentTuple = parseGameVersion(currentGameVersion);
+  if (currentTuple && compareGameVersionTuples(parsed, currentTuple) > 0) {
+    return {
+      valid: false,
+      code: 'above_current',
+      error: t('createMod.errGameVersionAboveCurrent', {
+        version: trimmed,
+        currentVersion: currentGameVersion,
+      }),
+      parsed,
+    };
+  }
+  const targetParsed = targetVersion ? parseGameVersion(targetVersion) : null;
+  if (targetParsed && compareGameVersionTuples(parsed, targetParsed) > 0) {
+    return {
+      valid: false,
+      code: 'above_target',
+      error: t('createMod.errMinAboveTarget', {
+        min: trimmed,
+        target: targetVersion!.trim(),
+      }),
+      parsed,
+    };
+  }
   return { valid: true, parsed };
 }
 
 export function validateMaxGameVersion(
   maxVersion: string | undefined | null,
   minOrTargetVersion?: string | null,
-  minSupportedVersion = MIN_SUPPORTED_GAME_VERSION
+  minSupportedVersion = MIN_SUPPORTED_GAME_VERSION,
+  currentGameVersion = CURRENT_GAME_VERSION
 ): {
   valid: boolean;
-  code?: 'invalid_format' | 'below_minimum' | 'below_target';
+  code?: 'invalid_format' | 'below_minimum' | 'below_target' | 'above_current';
+  error?: string;
   parsed?: ParsedGameVersion;
 } {
   const trimmed = (maxVersion ?? '').trim();
@@ -915,17 +1024,231 @@ export function validateMaxGameVersion(
   }
   const parsed = parseGameVersion(trimmed);
   if (!parsed) {
-    return { valid: false, code: 'invalid_format' };
+    return {
+      valid: false,
+      code: 'invalid_format',
+      error: t('createMod.errMaxInvalid', { current: currentGameVersion }),
+    };
   }
   const minTuple = parseGameVersion(minSupportedVersion) ?? MIN_GAME_VERSION_TUPLE;
   if (compareGameVersionTuples(parsed, minTuple) < 0) {
-    return { valid: false, code: 'below_minimum', parsed };
+    return {
+      valid: false,
+      code: 'below_minimum',
+      error: t('createMod.errGameVersionMin'),
+      parsed,
+    };
+  }
+  const currentTuple = parseGameVersion(currentGameVersion);
+  if (currentTuple && compareGameVersionTuples(parsed, currentTuple) > 0) {
+    return {
+      valid: false,
+      code: 'above_current',
+      error: t('createMod.errMaxAboveCurrent', {
+        version: trimmed,
+        currentVersion: currentGameVersion,
+      }),
+      parsed,
+    };
   }
   const baseline = minOrTargetVersion ? parseGameVersion(minOrTargetVersion) : null;
   if (baseline && compareGameVersionTuples(parsed, baseline) < 0) {
-    return { valid: false, code: 'below_target', parsed };
+    return {
+      valid: false,
+      code: 'below_target',
+      error: t('createMod.errMaxBelowTarget', {
+        max: trimmed,
+        baseline: minOrTargetVersion!.trim(),
+      }),
+      parsed,
+    };
   }
   return { valid: true, parsed };
+}
+
+export interface ManifestCompatibilityAssessment {
+  status: 'compatible' | 'migration_recommended' | 'error';
+  currentGameVersion: string;
+  minSupportedGameVersion: string;
+  declaredMinGameVersion: string;
+  declaredTargetGameVersion: string;
+  declaredMaxGameVersion: string;
+  effectiveRange: GameVersionRangeSpec;
+  hasMissingMinField: boolean;
+  hasMissingMaxField: boolean;
+  isOlderTargetVersion: boolean;
+  errors: string[];
+  migrationReasons: string[];
+  canExport: boolean;
+}
+
+export function assessManifestCompatibilityAndMigration(
+  manifest: Pick<
+    ModManifest,
+    | 'supportedGameVersion'
+    | 'minGameVersion'
+    | 'maxGameVersion'
+    | 'minimumGameVersion'
+    | 'maximumGameVersion'
+    | 'modApiVersion'
+    | 'minModApiVersion'
+    | 'requiredCapabilities'
+    | 'packageFormatVersion'
+  >,
+  hostContext?: {
+    currentGameVersion?: string;
+    minSupportedGameVersion?: string;
+  }
+): ManifestCompatibilityAssessment {
+  const hostCurrent = hostContext?.currentGameVersion?.trim() || CURRENT_GAME_VERSION;
+  const hostMin = hostContext?.minSupportedGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
+  const parsedField = parseSupportedGameVersionInput(manifest.supportedGameVersion);
+
+  const rawMin =
+    manifest.minimumGameVersion?.trim() ||
+    manifest.minGameVersion?.trim() ||
+    parsedField.minGameVersion ||
+    '';
+  const rawTarget = parsedField.supportedGameVersion || '';
+  const rawMax =
+    manifest.maximumGameVersion?.trim() ||
+    manifest.maxGameVersion?.trim() ||
+    parsedField.maxGameVersion ||
+    '';
+
+  const hasMissingMinField = rawMin.length === 0;
+  const hasMissingMaxField = rawMax.length === 0;
+
+  const effectiveMin = rawMin || hostMin;
+  const effectiveMax = rawMax || hostCurrent;
+  const effectiveRange = resolveModGameVersionRange(manifest, {
+    currentGameVersion: hostCurrent,
+    minSupportedGameVersion: hostMin,
+  });
+
+  const errors: string[] = [];
+  const targetCheck = validateSupportedGameVersion(rawTarget, hostMin, hostCurrent);
+  if (!targetCheck.valid && targetCheck.error) {
+    errors.push(targetCheck.error);
+  }
+  const minCheck = validateMinGameVersion(
+    effectiveMin,
+    targetCheck.valid ? rawTarget : undefined,
+    hostMin,
+    hostCurrent
+  );
+  if (!minCheck.valid && minCheck.error) {
+    errors.push(minCheck.error);
+  }
+  if (rawMax) {
+    const baseline =
+      targetCheck.valid && minCheck.valid
+        ? compareGameVersions(rawTarget, effectiveMin) >= 0
+          ? rawTarget
+          : effectiveMin
+        : targetCheck.valid
+          ? rawTarget
+          : minCheck.valid
+            ? effectiveMin
+            : hostMin;
+    const maxCheck = validateMaxGameVersion(rawMax, baseline, hostMin, hostCurrent);
+    if (!maxCheck.valid && maxCheck.error) {
+      errors.push(maxCheck.error);
+    }
+  }
+
+  const migrationReasons: string[] = [];
+  let isOlderTargetVersion = false;
+  if (targetCheck.valid) {
+    if (compareGameVersions(rawTarget, hostCurrent) < 0) {
+      isOlderTargetVersion = true;
+      migrationReasons.push(`Targets older game version ${rawTarget} (< ${hostCurrent}).`);
+    }
+  }
+  if (hasMissingMinField) {
+    migrationReasons.push(`Missing explicit minimum game version (default ${hostMin}).`);
+  }
+  if (hasMissingMaxField) {
+    migrationReasons.push(`Missing explicit maximum game version (default ${hostCurrent}).`);
+  }
+
+  const status: ManifestCompatibilityAssessment['status'] =
+    errors.length > 0
+      ? 'error'
+      : migrationReasons.length > 0
+        ? 'migration_recommended'
+        : 'compatible';
+
+  return {
+    status,
+    currentGameVersion: hostCurrent,
+    minSupportedGameVersion: hostMin,
+    declaredMinGameVersion: effectiveMin,
+    declaredTargetGameVersion: rawTarget,
+    declaredMaxGameVersion: effectiveMax,
+    effectiveRange,
+    hasMissingMinField,
+    hasMissingMaxField,
+    isOlderTargetVersion,
+    errors,
+    migrationReasons,
+    canExport: errors.length === 0,
+  };
+}
+
+export function migrateManifestGameCompatibility(
+  manifest: ModManifest,
+  options?: {
+    currentGameVersion?: string;
+    minSupportedGameVersion?: string;
+    updateTargetToCurrent?: boolean;
+  }
+): ModManifest {
+  const hostCurrent = options?.currentGameVersion?.trim() || CURRENT_GAME_VERSION;
+  const hostMin = options?.minSupportedGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
+  const updateTarget = options?.updateTargetToCurrent !== false;
+
+  const parsedField = parseSupportedGameVersionInput(manifest.supportedGameVersion);
+  const existingMin =
+    manifest.minimumGameVersion?.trim() ||
+    manifest.minGameVersion?.trim() ||
+    parsedField.minGameVersion ||
+    hostMin;
+  const existingTarget = parsedField.supportedGameVersion || hostCurrent;
+
+  const minParsed = parseGameVersion(existingMin);
+  const nextMin =
+    minParsed &&
+    compareGameVersions(existingMin, hostMin) >= 0 &&
+    compareGameVersions(existingMin, hostCurrent) <= 0
+      ? existingMin
+      : hostMin;
+
+  const targetParsed = parseGameVersion(existingTarget);
+  const nextTarget =
+    !updateTarget &&
+    targetParsed &&
+    compareGameVersions(existingTarget, nextMin) >= 0 &&
+    compareGameVersions(existingTarget, hostCurrent) <= 0
+      ? existingTarget
+      : hostCurrent;
+
+  const nextMax = hostCurrent;
+
+  const next: ModManifest = {
+    ...manifest,
+    minGameVersion: nextMin,
+    supportedGameVersion: nextTarget,
+    maxGameVersion: nextMax,
+    updatedAt: new Date().toISOString(),
+  };
+  if ('minimumGameVersion' in next) {
+    next.minimumGameVersion = nextMin;
+  }
+  if ('maximumGameVersion' in next) {
+    next.maximumGameVersion = nextMax;
+  }
+  return next;
 }
 
 export function parseSchemaVersionNumber(raw: unknown): number | null {
@@ -954,6 +1277,10 @@ export function getCentralGameCompatibilityConfig() {
   return {
     currentGameVersion: CURRENT_GAME_VERSION,
     minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+    gameVersionSource: GAME_COMPATIBILITY_CONFIG.gameVersionSource,
+    ...(GAME_COMPATIBILITY_CONFIG.builtAt
+      ? { builtAt: GAME_COMPATIBILITY_CONFIG.builtAt }
+      : {}),
     defaultCompatibilityRange: defaultRange,
     modApiSchema: WOA_MOD_API_SCHEMA,
     modApiVersion: WOA_MOD_API_VERSION,
@@ -1243,14 +1570,19 @@ export function buildModCompatibilityInfo(
     currentGameVersion: CURRENT_GAME_VERSION,
     minSupportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
     supportedGameVersion: manifest.supportedGameVersion,
+    targetGameVersion: manifest.supportedGameVersion,
     minGameVersion: range.min,
     maxGameVersion: range.max,
     minimumGameVersion: range.min,
-    ...(explicitMax ? { maximumGameVersion: explicitMax } : {}),
+    maximumGameVersion: explicitMax ?? range.max,
     maxGameVersionExclusive: range.maxExclusive,
     compatibilityRange: range,
     requiredCapabilities: capabilityEval.requiredCapabilities,
     capabilityCompatibility: capabilityEval,
+    gameVersionSource: GAME_COMPATIBILITY_CONFIG.gameVersionSource,
+    ...(GAME_COMPATIBILITY_CONFIG.builtAt
+      ? { builtAt: GAME_COMPATIBILITY_CONFIG.builtAt }
+      : {}),
     executionModel: 'data-driven',
     requiresNativeCode: false,
     backwardCompatible: true,

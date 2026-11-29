@@ -1,8 +1,13 @@
 import React from 'react';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { normalizeAssetModCategory } from '@/src/core/assets/assetPipeline';
 import {
   CURRENT_GAME_VERSION,
+  MIN_SUPPORTED_GAME_VERSION,
+  assessManifestCompatibilityAndMigration,
+  migrateManifestGameCompatibility,
+  validateMaxGameVersion,
+  validateMinGameVersion,
   validateSupportedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
 import { MOD_CATEGORIES } from '@/src/core/project/modScaffolder';
@@ -190,34 +195,206 @@ export const PropertiesInspector: React.FC<PropertiesInspectorProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-              {t('inspector.manifestGameVer')}
-            </label>
+          <div className="rounded-md border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F17]/60 p-2.5 space-y-2.5">
             {(() => {
-              const gameVerCheck = validateSupportedGameVersion(manifest.supportedGameVersion);
+              const assessment = assessManifestCompatibilityAndMigration(manifest);
+              const targetVal = validateSupportedGameVersion(manifest.supportedGameVersion);
+              const rawMin =
+                manifest.minimumGameVersion?.trim() ?? manifest.minGameVersion ?? '';
+              const minVal = rawMin
+                ? validateMinGameVersion(
+                    rawMin,
+                    targetVal.valid ? manifest.supportedGameVersion : undefined
+                  )
+                : { valid: true };
+              const rawMax =
+                manifest.maximumGameVersion?.trim() ?? manifest.maxGameVersion ?? '';
+              const maxVal = validateMaxGameVersion(
+                rawMax,
+                targetVal.valid ? manifest.supportedGameVersion : rawMin || MIN_SUPPORTED_GAME_VERSION,
+                MIN_SUPPORTED_GAME_VERSION,
+                CURRENT_GAME_VERSION
+              );
+
               return (
                 <>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    dir="ltr"
-                    value={manifest.supportedGameVersion}
-                    onChange={(e) =>
-                      onUpdateManifest({ supportedGameVersion: e.target.value })
-                    }
-                    placeholder={CURRENT_GAME_VERSION}
-                    aria-invalid={!gameVerCheck.valid}
-                    className={`w-full px-2.5 py-1.5 font-mono tabular-nums rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 focus:outline-none focus:ring-1 ${
-                      gameVerCheck.valid
-                        ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
-                        : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
-                    }`}
-                  />
-                  {!gameVerCheck.valid && (
-                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
-                      {gameVerCheck.error}
-                    </p>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {t('compat.statusLabel')}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold ${
+                        assessment.status === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : assessment.status === 'migration_recommended'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {assessment.status === 'error' ? (
+                        <>
+                          <AlertCircle className="w-3.5 h-3.5" />
+                          {t('compat.statusError')}
+                        </>
+                      ) : assessment.status === 'migration_recommended' ? (
+                        <>
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          {t('compat.statusMigrationRecommended')}
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {t('compat.statusCompatible')}
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {t('compat.currentGameVersion')}:{' '}
+                      <strong dir="ltr" className="font-mono text-slate-800 dark:text-slate-200">
+                        {CURRENT_GAME_VERSION}
+                      </strong>
+                    </span>
+                    <span>
+                      {t('compat.minSupportedGameVersion')}:{' '}
+                      <strong dir="ltr" className="font-mono text-slate-800 dark:text-slate-200">
+                        {MIN_SUPPORTED_GAME_VERSION}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                        {t('compat.minGameVersion')}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        value={rawMin}
+                        onChange={(e) =>
+                          onUpdateManifest({
+                            minGameVersion: e.target.value,
+                            minimumGameVersion: undefined,
+                          })
+                        }
+                        placeholder={MIN_SUPPORTED_GAME_VERSION}
+                        aria-invalid={!minVal.valid}
+                        className={`w-full px-2 py-1 font-mono text-[11px] tabular-nums rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                          minVal.valid
+                            ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                            : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                        {t('compat.targetGameVersion')}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        value={manifest.supportedGameVersion}
+                        onChange={(e) =>
+                          onUpdateManifest({ supportedGameVersion: e.target.value })
+                        }
+                        placeholder={CURRENT_GAME_VERSION}
+                        aria-invalid={!targetVal.valid}
+                        className={`w-full px-2 py-1 font-mono text-[11px] tabular-nums rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                          targetVal.valid
+                            ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                            : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+                        {t('compat.maxGameVersion')}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        value={rawMax}
+                        onChange={(e) =>
+                          onUpdateManifest({
+                            maxGameVersion: e.target.value.trim() || undefined,
+                            maximumGameVersion: undefined,
+                          })
+                        }
+                        placeholder={CURRENT_GAME_VERSION}
+                        aria-invalid={!maxVal.valid}
+                        className={`w-full px-2 py-1 font-mono text-[11px] tabular-nums rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                          maxVal.valid
+                            ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                            : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {assessment.errors.length > 0 && (
+                    <div className="space-y-0.5 text-[11px] text-red-600 dark:text-red-400">
+                      {assessment.errors.map((err, idx) => (
+                        <p key={idx}>{err}</p>
+                      ))}
+                    </div>
+                  )}
+
+                  {assessment.status !== 'compatible' && (
+                    <div
+                      className={`p-2 rounded border text-[11px] space-y-1.5 ${
+                        assessment.status === 'error'
+                          ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      <p className="font-medium">
+                        {assessment.status === 'error'
+                          ? t('compat.migrationErrorTitle')
+                          : t('compat.migrationTitle')}
+                      </p>
+                      <p className="text-[10px] opacity-90">
+                        {assessment.status === 'error'
+                          ? t('compat.migrationDescError', {
+                              min: MIN_SUPPORTED_GAME_VERSION,
+                              current: CURRENT_GAME_VERSION,
+                              reason: assessment.errors[0] ?? '',
+                            })
+                          : t('compat.migrationDescOlder', {
+                              target: assessment.declaredTargetGameVersion || MIN_SUPPORTED_GAME_VERSION,
+                              min: MIN_SUPPORTED_GAME_VERSION,
+                              current: CURRENT_GAME_VERSION,
+                            })}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const migrated = migrateManifestGameCompatibility(manifest);
+                          onUpdateManifest({
+                            minGameVersion: migrated.minGameVersion,
+                            supportedGameVersion: migrated.supportedGameVersion,
+                            maxGameVersion: migrated.maxGameVersion,
+                            minimumGameVersion: migrated.minimumGameVersion,
+                            maximumGameVersion: migrated.maximumGameVersion,
+                          });
+                        }}
+                        className="w-full py-1 px-2 text-[11px] font-semibold rounded bg-blue-600 text-white hover:bg-blue-500 transition-colors"
+                      >
+                        {assessment.status === 'error'
+                          ? t('compat.migrationActionFix', {
+                              min: MIN_SUPPORTED_GAME_VERSION,
+                              current: CURRENT_GAME_VERSION,
+                            })
+                          : t('compat.migrationActionUpdate', {
+                              current: CURRENT_GAME_VERSION,
+                            })}
+                      </button>
+                    </div>
                   )}
                 </>
               );

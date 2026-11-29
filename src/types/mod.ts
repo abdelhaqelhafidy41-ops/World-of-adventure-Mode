@@ -350,6 +350,7 @@ export interface ModCompatibilityInfo {
   currentGameVersion?: string;
   minSupportedGameVersion?: string;
   supportedGameVersion: string;
+  targetGameVersion?: string;
   minGameVersion: string;
   maxGameVersion?: string;
   minimumGameVersion?: string;
@@ -358,6 +359,8 @@ export interface ModCompatibilityInfo {
   compatibilityRange?: GameVersionRangeSpec;
   requiredCapabilities?: string[];
   capabilityCompatibility?: ModCapabilityCompatibilitySummary;
+  gameVersionSource?: string;
+  builtAt?: string;
   executionModel: 'data-driven';
   requiresNativeCode: boolean;
   backwardCompatible: boolean;
@@ -398,6 +401,7 @@ export interface ModManifest {
     description?: LocalizedTextMap;
   };
   supportedGameVersion: string;
+  targetGameVersion?: string;
   gameVersion?: string;
   minGameVersion?: string;
   maxGameVersion?: string;
@@ -517,6 +521,8 @@ export interface ModValidationReport {
   compatibility?: ModCapabilityCompatibilitySummary;
   modCreatorVersion?: string;
   contentSchemaVersion?: number;
+  gameVersionSource?: string;
+  builtAt?: string;
 }
 
 export interface BuildDiagnostic {
@@ -659,6 +665,15 @@ export interface WoamodPackageDiagnostics {
   modName: string;
   version: string;
   schemaVersion?: number;
+  currentGameVersion?: string;
+  minSupportedGameVersion?: string;
+  supportedGameVersion?: string;
+  targetGameVersion?: string;
+  minGameVersion?: string;
+  maxGameVersion?: string;
+  modCreatorVersion?: string;
+  modApiVersion?: string;
+  gameVersionSource?: string;
   contentCounts: WoamodPackageContentCounts;
   assetCounts: WoamodPackageAssetCounts;
   localizationLocales: string[];

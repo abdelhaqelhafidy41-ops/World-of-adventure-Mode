@@ -19,8 +19,12 @@ import {
   parseSupportedGameVersionInput,
   resolveModGameVersionRange,
   validateMaxGameVersion,
+  validateMinGameVersion,
   validateSupportedGameVersion,
+  assessManifestCompatibilityAndMigration,
+  migrateManifestGameCompatibility,
   type GameVersionValidationResult,
+  type ManifestCompatibilityAssessment,
   type ParsedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
 import {
@@ -62,8 +66,12 @@ export {
   isSupportedContentSchemaVersion,
   parseSchemaVersionNumber,
   validateMaxGameVersion,
+  validateMinGameVersion,
   validateSupportedGameVersion,
+  assessManifestCompatibilityAndMigration,
+  migrateManifestGameCompatibility,
   type GameVersionValidationResult,
+  type ManifestCompatibilityAssessment,
   type ParsedGameVersion,
 };
 
@@ -210,7 +218,8 @@ export function createModProject(input: CreateModInput): ModProject {
     input.supportedGameVersion?.trim() || DEFAULT_GAME_VERSION;
   const resolvedMinGameVersion =
     input.minGameVersion?.trim() || MIN_SUPPORTED_GAME_VERSION;
-  const resolvedMaxGameVersion = input.maxGameVersion?.trim();
+  const resolvedMaxGameVersion =
+    input.maxGameVersion?.trim() || DEFAULT_GAME_VERSION;
   const resolvedMinModApiVersion = input.minModApiVersion?.trim();
   const resolvedCapabilities = input.requiredCapabilities
     ?.map((c) => c.trim())
@@ -232,7 +241,7 @@ export function createModProject(input: CreateModInput): ModProject {
       : {}),
     supportedGameVersion: resolvedGameVersion,
     minGameVersion: resolvedMinGameVersion,
-    ...(resolvedMaxGameVersion ? { maxGameVersion: resolvedMaxGameVersion } : {}),
+    maxGameVersion: resolvedMaxGameVersion,
     modApiVersion: WOA_MOD_API_VERSION,
     ...(resolvedMinModApiVersion ? { minModApiVersion: resolvedMinModApiVersion } : {}),
     ...(resolvedCapabilities && resolvedCapabilities.length > 0

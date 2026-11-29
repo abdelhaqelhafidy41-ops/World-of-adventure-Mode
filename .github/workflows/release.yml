@@ -5,6 +5,15 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      game_version:
+        description: 'Target World of Adventure SemVer game version (e.g. X.Y.Z; auto-extracted from vX.Y.Z tag on tag push)'
+        required: false
+        type: string
+      min_game_version:
+        description: 'Optional World of Adventure minimum supported game version override'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -14,6 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      woa_game_version: ${{ steps.meta.outputs.woa_game_version }}
+      min_supported_game_version: ${{ steps.meta.outputs.min_supported_game_version }}
+      game_version_source: ${{ steps.meta.outputs.game_version_source }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,24 +44,63 @@ jobs:
             npm install --no-package-lock
           fi
 
-      - name: Verify version.json and tag alignment
+      - name: Resolve WOA_GAME_VERSION from Git tag or release input and validate SemVer
         id: meta
         shell: bash
+        env:
+          WOA_RELEASE_BUILD: 'true'
+          INPUT_GAME_VERSION: ${{ inputs.game_version }}
+          INPUT_MIN_GAME_VERSION: ${{ inputs.min_game_version }}
+          VAR_WOA_GAME_VERSION: ${{ vars.WOA_GAME_VERSION }}
         run: |
-          node scripts/sync-version.mjs --check
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            node scripts/sync-version.mjs --verify-tag "${GITHUB_REF_NAME}"
+          ARGS=(--require --write-github-env --write-github-output)
+          if [ -n "${INPUT_GAME_VERSION}" ]; then
+            ARGS+=(--game-version "${INPUT_GAME_VERSION}")
+          elif [ -n "${VAR_WOA_GAME_VERSION}" ] && [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            ARGS+=(--game-version "${VAR_WOA_GAME_VERSION}")
           fi
+          if [ -n "${INPUT_MIN_GAME_VERSION}" ]; then
+            ARGS+=(--min-game-version "${INPUT_MIN_GAME_VERSION}")
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ARGS+=(--tag "${GITHUB_REF_NAME}")
+          fi
+
+          node scripts/resolve-game-version.mjs "${ARGS[@]}"
+          source <(node scripts/resolve-game-version.mjs "${ARGS[@]}" --format env)
+          export WOA_GAME_VERSION VITE_WOA_GAME_VERSION="${WOA_GAME_VERSION}"
+          export WOA_MIN_SUPPORTED_GAME_VERSION VITE_WOA_MIN_SUPPORTED_GAME_VERSION="${WOA_MIN_SUPPORTED_GAME_VERSION}"
+
+          SYNC_ARGS=(--check --require-game-version)
+          if [[ "${GITHUB_REF}" == refs/tags/* ]] && [ -z "${INPUT_GAME_VERSION}" ]; then
+            SYNC_ARGS+=(--verify-tag "${GITHUB_REF_NAME}")
+          fi
+          node scripts/sync-version.mjs "${SYNC_ARGS[@]}"
+
           VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('version.json','utf8')).version)")"
+          API_VER="$(node -e "console.log(JSON.parse(require('fs').readFileSync('version.json','utf8')).gameCompatibility.modApiVersion)")"
+          SCHEMA_VER="$(node -e "console.log(JSON.parse(require('fs').readFileSync('version.json','utf8')).gameCompatibility.contentSchemaVersion)")"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
+          echo "=== Release Build Metadata ==="
+          echo "World of Adventure Game Version: ${WOA_GAME_VERSION}"
+          echo "Minimum Supported Game Version: ${WOA_MIN_SUPPORTED_GAME_VERSION}"
+          echo "Game Version Source: ${WOA_GAME_VERSION_SOURCE}"
+          echo "Mod Creator Version: ${VERSION}"
+          echo "Mod API Version: v${API_VER}"
+          echo "Content Schema: v${SCHEMA_VER}"
+
       - name: Typecheck and run automated tests
+        env:
+          WOA_RELEASE_BUILD: 'true'
         run: |
           npm run lint
           npm test
 
       - name: Build portable Web distribution archive
         shell: bash
+        env:
+          WOA_RELEASE_BUILD: 'true'
         run: |
           VERSION="${{ steps.meta.outputs.version }}"
           VITE_TARGET=web VITE_BASE_PATH="./" npm run build
@@ -66,6 +117,13 @@ jobs:
   android:
     needs: prepare
     runs-on: ubuntu-latest
+    env:
+      WOA_RELEASE_BUILD: 'true'
+      WOA_GAME_VERSION: ${{ needs.prepare.outputs.woa_game_version }}
+      VITE_WOA_GAME_VERSION: ${{ needs.prepare.outputs.woa_game_version }}
+      WOA_MIN_SUPPORTED_GAME_VERSION: ${{ needs.prepare.outputs.min_supported_game_version }}
+      VITE_WOA_MIN_SUPPORTED_GAME_VERSION: ${{ needs.prepare.outputs.min_supported_game_version }}
+      WOA_GAME_VERSION_SOURCE: ${{ needs.prepare.outputs.game_version_source }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -162,6 +220,13 @@ jobs:
   windows:
     needs: prepare
     runs-on: windows-latest
+    env:
+      WOA_RELEASE_BUILD: 'true'
+      WOA_GAME_VERSION: ${{ needs.prepare.outputs.woa_game_version }}
+      VITE_WOA_GAME_VERSION: ${{ needs.prepare.outputs.woa_game_version }}
+      WOA_MIN_SUPPORTED_GAME_VERSION: ${{ needs.prepare.outputs.min_supported_game_version }}
+      VITE_WOA_MIN_SUPPORTED_GAME_VERSION: ${{ needs.prepare.outputs.min_supported_game_version }}
+      WOA_GAME_VERSION_SOURCE: ${{ needs.prepare.outputs.game_version_source }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -223,7 +288,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: World of Adventure Mod Creator v${{ needs.prepare.outputs.version }}
+          name: World of Adventure Mod Creator v${{ needs.prepare.outputs.version }} (Game v${{ needs.prepare.outputs.woa_game_version }})
           generate_release_notes: true
           files: |
             dist-release/World-of-Adventure-Mod-Creator-v${{ needs.prepare.outputs.version }}.apk

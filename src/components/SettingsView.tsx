@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   CURRENT_GAME_VERSION,
+  MIN_SUPPORTED_GAME_VERSION,
   validateSupportedGameVersion,
 } from '@/src/core/api/woaModApiSpec';
 import {
@@ -657,9 +658,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  {t('createMod.gameVersionLabel')}
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {t('createMod.gameVersionLabel')}
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {t('compat.currentGameVersion')}: {CURRENT_GAME_VERSION} ·{' '}
+                    {t('compat.minSupportedGameVersion')}: {MIN_SUPPORTED_GAME_VERSION}
+                  </span>
+                </div>
                 {(() => {
                   const verResult = validateSupportedGameVersion(settings.defaultGameVersion);
                   return (

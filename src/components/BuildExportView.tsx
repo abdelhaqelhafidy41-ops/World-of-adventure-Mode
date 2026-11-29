@@ -17,10 +17,14 @@ import {
 } from 'lucide-react';
 import { ValidationPanel } from '@/src/components/panels/ValidationPanel';
 import {
+  CURRENT_GAME_VERSION,
+  MIN_SUPPORTED_GAME_VERSION,
   WOA_MOD_API_SCHEMA,
   WOA_MOD_API_VERSION,
   WOA_PACKAGE_FORMAT_VERSION,
+  assessManifestCompatibilityAndMigration,
   buildModCompatibilityInfo,
+  migrateManifestGameCompatibility,
 } from '@/src/core/api/woaModApiSpec';
 import {
   ExportBlockedError,
@@ -32,6 +36,7 @@ import {
   saveExportedPackage,
 } from '@/src/core/builder/modBuilder';
 import { serializeManifest } from '@/src/core/project/modScaffolder';
+import { getBuildMetadata } from '@/src/core/version';
 import { useI18n } from '@/src/i18n';
 import {
   AndroidAccessDeniedError,
@@ -41,6 +46,7 @@ import {
 import {
   BuildHistoryEntry,
   BuildReport,
+  ModManifest,
   ModProject,
   TargetPlatform,
   ValidationIssue,
@@ -56,6 +62,7 @@ interface BuildExportViewProps {
   onSaveBeforeExport?: () => Promise<void>;
   onBeforeBuildBackup?: () => Promise<void>;
   onBuildComplete: (report: BuildReport, recordInHistory?: boolean) => void;
+  onUpdateManifest?: (patch: Partial<ModManifest>) => void;
   onInspectIssue?: (issue: ValidationIssue) => void;
   onLog: (
     level: 'info' | 'warn' | 'error' | 'success',
@@ -82,6 +89,7 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
   onSaveBeforeExport,
   onBeforeBuildBackup,
   onBuildComplete,
+  onUpdateManifest,
   onInspectIssue,
   onLog,
 }) => {
@@ -119,6 +127,7 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
   tRef.current = t;
 
   const compatInfo = buildModCompatibilityInfo(project.manifest, target);
+  const compatAssessment = assessManifestCompatibilityAndMigration(project.manifest);
 
   const targetFilename = formatWoamodFilename(
     project.manifest.name,
@@ -549,6 +558,83 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
           <div className="px-4 py-2.5 rounded-lg border border-blue-500/30 bg-blue-500/10 text-xs text-blue-800 dark:text-blue-200 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-blue-500 shrink-0" />
             <span dir="auto">{savedNotice}</span>
+          </div>
+        )}
+
+        {/* Game Compatibility / Legacy Migration Notice */}
+        {compatAssessment.status !== 'compatible' && (
+          <div
+            className={`px-4 py-3 rounded-lg border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              compatAssessment.status === 'error'
+                ? 'border-red-500/30 bg-red-500/10 text-red-800 dark:text-red-200'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {compatAssessment.status === 'error' ? (
+                <XCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5">
+                <div className="font-semibold">
+                  {compatAssessment.status === 'error'
+                    ? t('compat.migrationErrorTitle')
+                    : t('compat.migrationTitle')}
+                </div>
+                <p className="text-[11px] opacity-90">
+                  {compatAssessment.status === 'error'
+                    ? t('compat.migrationDescError', {
+                        min: MIN_SUPPORTED_GAME_VERSION,
+                        current: CURRENT_GAME_VERSION,
+                        reason: compatAssessment.errors[0] ?? '',
+                      })
+                    : t('compat.migrationDescOlder', {
+                        target:
+                          compatAssessment.declaredTargetGameVersion ||
+                          MIN_SUPPORTED_GAME_VERSION,
+                        min: MIN_SUPPORTED_GAME_VERSION,
+                        current: CURRENT_GAME_VERSION,
+                      })}
+                </p>
+              </div>
+            </div>
+
+            {onUpdateManifest && (
+              <button
+                type="button"
+                onClick={() => {
+                  const migrated = migrateManifestGameCompatibility(project.manifest);
+                  onUpdateManifest({
+                    minGameVersion: migrated.minGameVersion,
+                    supportedGameVersion: migrated.supportedGameVersion,
+                    maxGameVersion: migrated.maxGameVersion,
+                    minimumGameVersion: migrated.minimumGameVersion,
+                    maximumGameVersion: migrated.maximumGameVersion,
+                  });
+                  onLog(
+                    'success',
+                    'Compatibility',
+                    t('compat.migrationSuccessLog', {
+                      name: project.manifest.name,
+                      min: migrated.minGameVersion ?? MIN_SUPPORTED_GAME_VERSION,
+                      max: migrated.maxGameVersion ?? CURRENT_GAME_VERSION,
+                      target: migrated.supportedGameVersion,
+                    })
+                  );
+                }}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-md bg-blue-600 text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+              >
+                {compatAssessment.status === 'error'
+                  ? t('compat.migrationActionFix', {
+                      min: MIN_SUPPORTED_GAME_VERSION,
+                      current: CURRENT_GAME_VERSION,
+                    })
+                  : t('compat.migrationActionUpdate', {
+                      current: CURRENT_GAME_VERSION,
+                    })}
+              </button>
+            )}
           </div>
         )}
 
@@ -1423,20 +1509,50 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
               {WOA_MOD_API_SCHEMA} v{WOA_MOD_API_VERSION} · Format v{WOA_PACKAGE_FORMAT_VERSION}
             </span>
           </div>
-          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div className="p-3 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17]">
-              <dt className="text-[11px] text-slate-500 dark:text-slate-400">{t('build.compatGameRange')}</dt>
+              <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('compat.currentGameVersion')} · {t('compat.minSupportedGameVersion')}
+              </dt>
               <dd dir="ltr" className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                {compatInfo.compatibilityRange?.display ??
-                  (compatInfo.maxGameVersion
-                    ? `${compatInfo.minGameVersion} - ${compatInfo.maxGameVersion}`
-                    : `>= ${compatInfo.minGameVersion}`)}
+                {CURRENT_GAME_VERSION} (Min: {MIN_SUPPORTED_GAME_VERSION})
+              </dd>
+              <dd dir="ltr" className="mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                Creator v{getBuildMetadata().modCreatorVersion} · {t('build.metaSchemaPrefix')} v{getBuildMetadata().contentSchemaVersion} · {getBuildMetadata().gameVersionSource}
+              </dd>
+            </div>
+            <div className="p-3 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17]">
+              <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('compat.minGameVersion')} / {t('compat.targetGameVersion')} / {t('compat.maxGameVersion')}
+              </dt>
+              <dd dir="ltr" className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                {compatAssessment.declaredMinGameVersion} · {compatAssessment.declaredTargetGameVersion || '—'} · {compatAssessment.declaredMaxGameVersion}
               </dd>
               {compatInfo.compatibilityRange?.expression && (
                 <dd dir="ltr" className="mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   {compatInfo.compatibilityRange.expression}
                 </dd>
               )}
+            </div>
+            <div className="p-3 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17]">
+              <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('compat.statusLabel')}
+              </dt>
+              <dd
+                className={`mt-1 font-semibold ${
+                  compatAssessment.status === 'error'
+                    ? 'text-red-600 dark:text-red-400'
+                    : compatAssessment.status === 'migration_recommended'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {compatAssessment.status === 'error'
+                  ? t('compat.statusError')
+                  : compatAssessment.status === 'migration_recommended'
+                    ? t('compat.statusMigrationRecommended')
+                    : t('compat.statusCompatible')}
+              </dd>
             </div>
             <div className="p-3 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17]">
               <dt className="text-[11px] text-slate-500 dark:text-slate-400">{t('build.compatExecModel')}</dt>

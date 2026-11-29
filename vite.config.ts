@@ -2,10 +2,19 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {resolveGameVersionConfig} from './scripts/resolve-game-version.mjs';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const loadedEnv = loadEnv(mode, __dirname, '');
+  const mergedEnv = {...loadedEnv, ...process.env};
+  const gameVersionConfig = resolveGameVersionConfig({
+    rootDir: __dirname,
+    env: mergedEnv,
+  });
+  const buildTimestamp = new Date().toISOString();
+
   const target = process.env.VITE_TARGET || 'web';
   const isNativeWrapper = target === 'electron' || target === 'capacitor';
   const disablePwa = isNativeWrapper || process.env.VITE_DISABLE_PWA === 'true';
@@ -22,6 +31,20 @@ export default defineConfig(() => {
 
   return {
     base,
+    define: {
+      'import.meta.env.VITE_WOA_GAME_VERSION': JSON.stringify(
+        gameVersionConfig.currentGameVersion
+      ),
+      'import.meta.env.VITE_WOA_MIN_SUPPORTED_GAME_VERSION': JSON.stringify(
+        gameVersionConfig.minSupportedGameVersion
+      ),
+      'import.meta.env.VITE_WOA_GAME_VERSION_SOURCE': JSON.stringify(
+        gameVersionConfig.source
+      ),
+      'import.meta.env.VITE_WOA_BUILD_TIMESTAMP': JSON.stringify(
+        buildTimestamp
+      ),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -61,7 +84,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {

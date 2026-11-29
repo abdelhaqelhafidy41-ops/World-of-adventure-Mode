@@ -2,6 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  compareSemverVersions,
+  normalizeGameVersionTag,
+  resolveGameVersionConfig,
+} from './resolve-game-version.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -13,11 +18,49 @@ const metaJsonPath = path.join(rootDir, 'metadata.json');
 
 const args = process.argv.slice(2);
 const checkOnly = args.includes('--check');
-const tagFlagIdx = args.indexOf('--verify-tag');
-const tagArg = tagFlagIdx >= 0 ? args[tagFlagIdx + 1] : undefined;
+const requireGameVersion = args.includes('--require-game-version');
+const readFlagValue = (flag) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 ? args[idx + 1] : undefined;
+};
+const tagArg = readFlagValue('--verify-tag');
+const appTagArg = readFlagValue('--verify-app-tag');
+const gameMetaPathArg =
+  readFlagValue('--game-metadata') || process.env.WOA_GAME_RELEASE_METADATA;
+const gameVerArg =
+  readFlagValue('--game-version') ||
+  process.env.WOA_GAME_VERSION ||
+  process.env.WOA_CURRENT_GAME_VERSION;
+const minGameVerArg =
+  readFlagValue('--min-game-version') || process.env.WOA_MIN_SUPPORTED_GAME_VERSION;
+const modApiVerArg =
+  readFlagValue('--mod-api-version') || process.env.WOA_MOD_API_VERSION;
 
 const versionMeta = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
-const { version, versionCode } = versionMeta;
+
+if (!checkOnly && (minGameVerArg || modApiVerArg)) {
+  const nextGameCompat = { ...(versionMeta.gameCompatibility ?? {}) };
+  if (minGameVerArg) {
+    const normMin = normalizeGameVersionTag(minGameVerArg);
+    if (!normMin) {
+      console.error(`Invalid minSupportedGameVersion: "${minGameVerArg}"`);
+      process.exit(1);
+    }
+    nextGameCompat.minSupportedGameVersion = normMin;
+  }
+  if (modApiVerArg) {
+    const normApi = normalizeGameVersionTag(modApiVerArg);
+    if (!normApi) {
+      console.error(`Invalid modApiVersion: "${modApiVerArg}"`);
+      process.exit(1);
+    }
+    nextGameCompat.modApiVersion = normApi;
+  }
+  versionMeta.gameCompatibility = nextGameCompat;
+  fs.writeFileSync(versionJsonPath, `${JSON.stringify(versionMeta, null, 2)}\n`, 'utf8');
+}
+
+const { version, versionCode, gameCompatibility } = versionMeta;
 
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
   console.error(`Invalid semver in version.json: "${version}"`);
@@ -28,15 +71,69 @@ if (!Number.isInteger(versionCode) || versionCode < 1) {
   process.exit(1);
 }
 
+if (!gameCompatibility || typeof gameCompatibility !== 'object') {
+  console.error('Missing gameCompatibility object in version.json');
+  process.exit(1);
+}
+const {
+  minSupportedGameVersion,
+  modApiVersion,
+  contentSchemaVersion,
+} = gameCompatibility;
+if (!normalizeGameVersionTag(minSupportedGameVersion)) {
+  console.error(`Invalid gameCompatibility.minSupportedGameVersion: "${minSupportedGameVersion}"`);
+  process.exit(1);
+}
+if (!normalizeGameVersionTag(modApiVersion)) {
+  console.error(`Invalid gameCompatibility.modApiVersion: "${modApiVersion}"`);
+  process.exit(1);
+}
+if (!Number.isInteger(contentSchemaVersion) || contentSchemaVersion < 1) {
+  console.error(`Invalid gameCompatibility.contentSchemaVersion: "${contentSchemaVersion}"`);
+  process.exit(1);
+}
+
+const resolvedGame = resolveGameVersionConfig({
+  rootDir,
+  tag: tagArg,
+  gameVersion: gameVerArg,
+  minSupportedGameVersion: minGameVerArg,
+  gameMetadataPath: gameMetaPathArg,
+  releaseMode: requireGameVersion ? true : undefined,
+});
+
+if (compareSemverVersions(resolvedGame.minSupportedGameVersion, resolvedGame.currentGameVersion) > 0) {
+  console.error(
+    `Invalid game compatibility range: minSupportedGameVersion ("${resolvedGame.minSupportedGameVersion}") > currentGameVersion ("${resolvedGame.currentGameVersion}")`
+  );
+  process.exit(1);
+}
+
 if (tagArg) {
-  const normalizedTag = tagArg.replace(/^refs\/tags\//, '').replace(/^v/, '');
-  if (normalizedTag !== version) {
+  const normalizedTag = normalizeGameVersionTag(tagArg);
+  if (!normalizedTag) {
+    console.error(`Invalid release tag SemVer: "${tagArg}"`);
+    process.exit(1);
+  }
+  if (normalizedTag !== resolvedGame.currentGameVersion) {
     console.error(
-      `Release tag mismatch: tag="${tagArg}" (normalized="${normalizedTag}") does not match version.json version="${version}"`
+      `Release tag mismatch: tag="${tagArg}" (normalized="${normalizedTag}") !== resolved WOA_GAME_VERSION="${resolvedGame.currentGameVersion}"`
     );
     process.exit(1);
   }
-  console.log(`Tag ${tagArg} matches version.json (${version}).`);
+  console.log(
+    `Release tag ${tagArg} normalized to WOA_GAME_VERSION=${resolvedGame.currentGameVersion}.`
+  );
+}
+
+if (appTagArg) {
+  const normalizedAppTag = normalizeGameVersionTag(appTagArg);
+  if (normalizedAppTag !== version) {
+    console.error(
+      `App tag mismatch: tag="${appTagArg}" (normalized="${normalizedAppTag}") does not match version.json version="${version}"`
+    );
+    process.exit(1);
+  }
 }
 
 let hasMismatch = false;
@@ -60,14 +157,8 @@ if (fs.existsSync(androidGradlePath)) {
   const gradleRaw = fs.readFileSync(androidGradlePath, 'utf8');
   let nextGradle = gradleRaw;
 
-  nextGradle = nextGradle.replace(
-    /(versionCode\s+)\d+/,
-    `$1${versionCode}`
-  );
-  nextGradle = nextGradle.replace(
-    /(versionName\s+)"[^"]+"/,
-    `$1"${version}"`
-  );
+  nextGradle = nextGradle.replace(/(versionCode\s+)\d+/, `$1${versionCode}`);
+  nextGradle = nextGradle.replace(/(versionName\s+)"[^"]+"/, `$1"${version}"`);
 
   if (nextGradle !== gradleRaw) {
     if (checkOnly) {
@@ -75,12 +166,14 @@ if (fs.existsSync(androidGradlePath)) {
       hasMismatch = true;
     } else {
       fs.writeFileSync(androidGradlePath, nextGradle, 'utf8');
-      console.log(`Updated android/app/build.gradle -> versionName "${version}", versionCode ${versionCode}`);
+      console.log(
+        `Updated android/app/build.gradle -> versionName "${version}", versionCode ${versionCode}`
+      );
     }
   }
 }
 
-// 3. Check metadata.json (preserve existing name; sync version if present or leave clean)
+// 3. Check metadata.json
 if (fs.existsSync(metaJsonPath)) {
   const meta = JSON.parse(fs.readFileSync(metaJsonPath, 'utf8'));
   if (meta.version && meta.version !== version) {
@@ -99,4 +192,6 @@ if (checkOnly && hasMismatch) {
   process.exit(1);
 }
 
-console.log(`Version sync check complete: v${version} (code ${versionCode})`);
+console.log(
+  `Version sync check complete: app v${version} (code ${versionCode}), game ${resolvedGame.currentGameVersion} (min ${resolvedGame.minSupportedGameVersion}, source=${resolvedGame.source}, API v${modApiVersion}, schema v${contentSchemaVersion})`
+);

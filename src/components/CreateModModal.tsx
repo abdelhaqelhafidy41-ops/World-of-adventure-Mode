@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { FolderTree, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FolderTree, X } from 'lucide-react';
 import {
+  CURRENT_GAME_VERSION,
+  MIN_SUPPORTED_GAME_VERSION,
   MOD_CATEGORIES,
+  resolveModGameVersionRange,
   suggestModId,
+  validateMaxGameVersion,
+  validateMinGameVersion,
   validateModId,
   validateSemver,
   validateSupportedGameVersion,
@@ -37,13 +42,21 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
   const [author, setAuthor] = useState(defaultAuthor);
   const [description, setDescription] = useState('');
   const [descriptionAr, setDescriptionAr] = useState('');
-  const [supportedGameVersion, setSupportedGameVersion] = useState(defaultGameVersion);
+  const normalizedDefaultTarget = validateSupportedGameVersion(defaultGameVersion).valid
+    ? defaultGameVersion
+    : CURRENT_GAME_VERSION;
+  const [supportedGameVersion, setSupportedGameVersion] = useState(normalizedDefaultTarget);
+  const [minGameVersion, setMinGameVersion] = useState(MIN_SUPPORTED_GAME_VERSION);
+  const [maxGameVersion, setMaxGameVersion] = useState(CURRENT_GAME_VERSION);
   const [categories, setCategories] = useState<ModCategory[]>(['Items']);
   const [templateId, setTemplateId] = useState<ModTemplateId>('blank');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
+      const safeDefault = validateSupportedGameVersion(defaultGameVersion).valid
+        ? defaultGameVersion
+        : CURRENT_GAME_VERSION;
       setName('');
       setNameAr('');
       setModId('');
@@ -52,7 +65,9 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
       setAuthor(defaultAuthor);
       setDescription('');
       setDescriptionAr('');
-      setSupportedGameVersion(defaultGameVersion);
+      setSupportedGameVersion(safeDefault);
+      setMinGameVersion(MIN_SUPPORTED_GAME_VERSION);
+      setMaxGameVersion(CURRENT_GAME_VERSION);
       setCategories(['Items']);
       setTemplateId('blank');
       setError(null);
@@ -80,6 +95,31 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
   };
 
   const gameVersionValidation = validateSupportedGameVersion(supportedGameVersion);
+  const minVersionValidation = validateMinGameVersion(
+    minGameVersion,
+    gameVersionValidation.valid ? supportedGameVersion : undefined
+  );
+  const maxBaseline = gameVersionValidation.valid
+    ? supportedGameVersion
+    : minVersionValidation.valid
+      ? minGameVersion
+      : MIN_SUPPORTED_GAME_VERSION;
+  const maxVersionValidation = validateMaxGameVersion(
+    maxGameVersion,
+    maxBaseline,
+    MIN_SUPPORTED_GAME_VERSION,
+    CURRENT_GAME_VERSION
+  );
+  const allVersionsValid =
+    gameVersionValidation.valid &&
+    minVersionValidation.valid &&
+    maxVersionValidation.valid &&
+    Boolean(maxGameVersion.trim());
+  const previewRange = resolveModGameVersionRange({
+    supportedGameVersion,
+    minGameVersion,
+    maxGameVersion: maxGameVersion.trim() || CURRENT_GAME_VERSION,
+  });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,8 +141,22 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
       setError(verValidation);
       return;
     }
+    if (!minVersionValidation.valid) {
+      setError(minVersionValidation.error ?? t('createMod.errMinInvalid', {
+        min: MIN_SUPPORTED_GAME_VERSION,
+        current: CURRENT_GAME_VERSION,
+      }));
+      return;
+    }
     if (!gameVersionValidation.valid) {
       setError(gameVersionValidation.error ?? t('createMod.errGameVersionFormat'));
+      return;
+    }
+    if (!maxVersionValidation.valid || !maxGameVersion.trim()) {
+      setError(
+        maxVersionValidation.error ??
+          t('createMod.errMaxInvalid', { current: CURRENT_GAME_VERSION })
+      );
       return;
     }
 
@@ -115,6 +169,8 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
       description: description.trim(),
       descriptionAr: descriptionAr.trim() || undefined,
       supportedGameVersion: supportedGameVersion.trim(),
+      minGameVersion: minGameVersion.trim(),
+      maxGameVersion: maxGameVersion.trim(),
       categories,
       templateId,
     });
@@ -289,59 +345,154 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  {t('createMod.versionLabel')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  dir="ltr"
-                  value={version}
-                  onChange={(e) => setVersion(e.target.value)}
-                  placeholder="0.1.0"
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
-                />
+            <div className="space-y-3 rounded-md border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#0B0F17]/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                  <span dir="auto" className="font-medium">
+                    {t('createMod.currentGameVersionBadge', { version: CURRENT_GAME_VERSION })}
+                  </span>
+                  <span dir="auto" className="font-medium">
+                    {t('createMod.minSupportedGameVersionBadge', {
+                      version: MIN_SUPPORTED_GAME_VERSION,
+                    })}
+                  </span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold ${
+                    allVersionsValid
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {allVersionsValid ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {t('createMod.compatStatusOk', { range: previewRange.display })}
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      {t('createMod.compatStatusError')}
+                    </>
+                  )}
+                </span>
               </div>
 
-              <div>
-                <label
-                  htmlFor="create-mod-game-version"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {t('createMod.gameVersionLabel')}
-                </label>
-                <input
-                  id="create-mod-game-version"
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  dir="ltr"
-                  value={supportedGameVersion}
-                  onChange={(e) => setSupportedGameVersion(e.target.value)}
-                  placeholder={t('createMod.gameVersionPlaceholder')}
-                  aria-invalid={!gameVersionValidation.valid}
-                  aria-describedby={
-                    !gameVersionValidation.valid
-                      ? 'create-mod-game-version-error'
-                      : undefined
-                  }
-                  className={`w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border bg-white text-slate-900 focus:outline-none focus:ring-2 dark:bg-[#0B0F17] dark:text-slate-100 ${
-                    gameVersionValidation.valid
-                      ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
-                      : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
-                  }`}
-                />
-                {!gameVersionValidation.valid && (
-                  <p
-                    id="create-mod-game-version-error"
-                    className="mt-1 text-[11px] text-red-600 dark:text-red-400"
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t('createMod.versionLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    dir="ltr"
+                    value={version}
+                    onChange={(e) => setVersion(e.target.value)}
+                    placeholder="0.1.0"
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-mod-min-game-version"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    {gameVersionValidation.error}
-                  </p>
-                )}
+                    {t('createMod.minGameVersionLabel')}
+                  </label>
+                  <input
+                    id="create-mod-min-game-version"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    dir="ltr"
+                    value={minGameVersion}
+                    onChange={(e) => setMinGameVersion(e.target.value)}
+                    placeholder={MIN_SUPPORTED_GAME_VERSION}
+                    aria-invalid={!minVersionValidation.valid}
+                    className={`w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border bg-white text-slate-900 focus:outline-none focus:ring-2 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                      minVersionValidation.valid
+                        ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                        : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-mod-game-version"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    {t('createMod.targetGameVersionLabel')}
+                  </label>
+                  <input
+                    id="create-mod-game-version"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    dir="ltr"
+                    value={supportedGameVersion}
+                    onChange={(e) => setSupportedGameVersion(e.target.value)}
+                    placeholder={CURRENT_GAME_VERSION}
+                    aria-invalid={!gameVersionValidation.valid}
+                    aria-describedby={
+                      !gameVersionValidation.valid
+                        ? 'create-mod-game-version-error'
+                        : undefined
+                    }
+                    className={`w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border bg-white text-slate-900 focus:outline-none focus:ring-2 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                      gameVersionValidation.valid
+                        ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                        : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="create-mod-max-game-version"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    {t('createMod.maxGameVersionLabel')}
+                  </label>
+                  <input
+                    id="create-mod-max-game-version"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    dir="ltr"
+                    value={maxGameVersion}
+                    onChange={(e) => setMaxGameVersion(e.target.value)}
+                    placeholder={CURRENT_GAME_VERSION}
+                    aria-invalid={!maxVersionValidation.valid || !maxGameVersion.trim()}
+                    className={`w-full px-3 py-2 text-sm font-mono tabular-nums rounded-md border bg-white text-slate-900 focus:outline-none focus:ring-2 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                      maxVersionValidation.valid && maxGameVersion.trim()
+                        ? 'border-slate-300 focus:ring-blue-500 dark:border-white/10'
+                        : 'border-red-500 focus:ring-red-500 dark:border-red-500/70'
+                    }`}
+                  />
+                </div>
               </div>
+
+              {(!minVersionValidation.valid ||
+                !gameVersionValidation.valid ||
+                !maxVersionValidation.valid ||
+                !maxGameVersion.trim()) && (
+                <div
+                  id="create-mod-game-version-error"
+                  className="text-[11px] text-red-600 dark:text-red-400 space-y-0.5"
+                >
+                  {!minVersionValidation.valid && <p>{minVersionValidation.error}</p>}
+                  {!gameVersionValidation.valid && <p>{gameVersionValidation.error}</p>}
+                  {(!maxVersionValidation.valid || !maxGameVersion.trim()) && (
+                    <p>
+                      {maxVersionValidation.error ??
+                        t('createMod.errMaxInvalid', { current: CURRENT_GAME_VERSION })}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -424,7 +575,7 @@ export const CreateModModal: React.FC<CreateModModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={!gameVersionValidation.valid}
+                disabled={!allVersionsValid}
                 className="px-4 py-2 text-xs font-semibold rounded-md bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
               >
                 {t('createMod.createBtn')}

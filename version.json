@@ -5,7 +5,11 @@
   "shortName": "WoA Modder",
   "appId": "com.woa.modcreator",
   "gameCompatibility": {
-    "currentGameVersion": "1.1.26",
-    "minSupportedGameVersion": "1.1.24"
+    "minSupportedGameVersion": "1.1.24",
+    "modApiVersion": "1.0.0",
+    "contentSchemaVersion": 2,
+    "supportedContentSchemaVersions": [1, 2],
+    "packageFormatVersion": 2,
+    "compatiblePackageFormats": [1, 2]
   }
 }

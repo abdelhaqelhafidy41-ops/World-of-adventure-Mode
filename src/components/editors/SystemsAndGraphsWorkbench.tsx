@@ -33,8 +33,14 @@ import {
   type SdkSubTab,
 } from '@/src/components/studios/SdkStudioWorkbench';
 import {
+  CURRENT_GAME_VERSION,
   getWoaCompatibilityMatrix,
   MIN_SUPPORTED_GAME_VERSION,
+  assessManifestCompatibilityAndMigration,
+  migrateManifestGameCompatibility,
+  validateMaxGameVersion,
+  validateMinGameVersion,
+  validateSupportedGameVersion,
   WOA_MOD_API_SCHEMA,
   WOA_MOD_API_VERSION,
   WOA_PACKAGE_FORMAT_VERSION,
@@ -2162,50 +2168,211 @@ export const SystemsAndGraphsWorkbench: React.FC<SystemsAndGraphsWorkbenchProps>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t('systems.minGameVer')}
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={project.manifest.minGameVersion ?? MIN_SUPPORTED_GAME_VERSION}
-                    onChange={(e) =>
-                      onUpdateManifest({ minGameVersion: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t('systems.maxGameVer')}
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={project.manifest.maxGameVersion ?? ''}
-                    placeholder="Optional"
-                    onChange={(e) => {
-                      const trimmed = e.target.value.trim();
-                      onUpdateManifest({ maxGameVersion: trimmed || undefined });
-                    }}
-                    className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 bg-white text-slate-900 dark:border-white/10 dark:bg-[#0B0F17] dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {t('systems.supportedPkgFormats')}
-                  </label>
-                  <div
-                    dir="ltr"
-                    className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300 text-start"
-                  >
-                    {t('systems.pkgFormatsCompatValue', {
-                      ver: WOA_PACKAGE_FORMAT_VERSION,
-                    })}
-                  </div>
-                </div>
+              <div className="space-y-3">
+                {(() => {
+                  const assessment = assessManifestCompatibilityAndMigration(project.manifest);
+                  const rawMin =
+                    project.manifest.minimumGameVersion?.trim() ??
+                    project.manifest.minGameVersion ??
+                    '';
+                  const targetVal = validateSupportedGameVersion(
+                    project.manifest.supportedGameVersion
+                  );
+                  const minVal = rawMin
+                    ? validateMinGameVersion(
+                        rawMin,
+                        targetVal.valid ? project.manifest.supportedGameVersion : undefined
+                      )
+                    : { valid: true };
+                  const rawMax =
+                    project.manifest.maximumGameVersion?.trim() ??
+                    project.manifest.maxGameVersion ??
+                    '';
+                  const maxVal = validateMaxGameVersion(
+                    rawMax,
+                    targetVal.valid
+                      ? project.manifest.supportedGameVersion
+                      : rawMin || MIN_SUPPORTED_GAME_VERSION,
+                    MIN_SUPPORTED_GAME_VERSION,
+                    CURRENT_GAME_VERSION
+                  );
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17] text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                          <span>
+                            {t('compat.currentGameVersion')}:{' '}
+                            <strong dir="ltr" className="font-mono text-slate-900 dark:text-slate-100">
+                              {CURRENT_GAME_VERSION}
+                            </strong>
+                          </span>
+                          <span>
+                            {t('compat.minSupportedGameVersion')}:{' '}
+                            <strong dir="ltr" className="font-mono text-slate-900 dark:text-slate-100">
+                              {MIN_SUPPORTED_GAME_VERSION}
+                            </strong>
+                          </span>
+                        </div>
+                        <span
+                          className={`font-semibold ${
+                            assessment.status === 'error'
+                              ? 'text-red-600 dark:text-red-400'
+                              : assessment.status === 'migration_recommended'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {assessment.status === 'error'
+                            ? t('compat.statusError')
+                            : assessment.status === 'migration_recommended'
+                              ? t('compat.statusMigrationRecommended')
+                              : `${t('compat.statusCompatible')} (${assessment.effectiveRange.display})`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                            {t('compat.minGameVersion')}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={rawMin}
+                            placeholder={MIN_SUPPORTED_GAME_VERSION}
+                            onChange={(e) =>
+                              onUpdateManifest({
+                                minGameVersion: e.target.value,
+                                minimumGameVersion: undefined,
+                              })
+                            }
+                            aria-invalid={!minVal.valid}
+                            className={`w-full px-2.5 py-1.5 text-xs font-mono rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                              minVal.valid
+                                ? 'border-slate-300 dark:border-white/10'
+                                : 'border-red-500 dark:border-red-500/70'
+                            }`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                            {t('compat.targetGameVersion')}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={project.manifest.supportedGameVersion}
+                            placeholder={CURRENT_GAME_VERSION}
+                            onChange={(e) =>
+                              onUpdateManifest({ supportedGameVersion: e.target.value })
+                            }
+                            aria-invalid={!targetVal.valid}
+                            className={`w-full px-2.5 py-1.5 text-xs font-mono rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                              targetVal.valid
+                                ? 'border-slate-300 dark:border-white/10'
+                                : 'border-red-500 dark:border-red-500/70'
+                            }`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                            {t('compat.maxGameVersion')}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={rawMax}
+                            placeholder={CURRENT_GAME_VERSION}
+                            onChange={(e) => {
+                              const trimmed = e.target.value.trim();
+                              onUpdateManifest({
+                                maxGameVersion: trimmed || undefined,
+                                maximumGameVersion: undefined,
+                              });
+                            }}
+                            aria-invalid={!maxVal.valid}
+                            className={`w-full px-2.5 py-1.5 text-xs font-mono rounded border bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 ${
+                              maxVal.valid
+                                ? 'border-slate-300 dark:border-white/10'
+                                : 'border-red-500 dark:border-red-500/70'
+                            }`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                            {t('systems.supportedPkgFormats')}
+                          </label>
+                          <div
+                            dir="ltr"
+                            className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300 text-start"
+                          >
+                            {t('systems.pkgFormatsCompatValue', {
+                              ver: WOA_PACKAGE_FORMAT_VERSION,
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {assessment.errors.length > 0 && (
+                        <div className="space-y-0.5 text-[11px] text-red-600 dark:text-red-400">
+                          {assessment.errors.map((err, idx) => (
+                            <p key={idx}>{err}</p>
+                          ))}
+                        </div>
+                      )}
+
+                      {assessment.status !== 'compatible' && (
+                        <div
+                          className={`px-3 py-2 rounded border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                            assessment.status === 'error'
+                              ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                          }`}
+                        >
+                          <span className="text-[11px]">
+                            {assessment.status === 'error'
+                              ? t('compat.migrationDescError', {
+                                  min: MIN_SUPPORTED_GAME_VERSION,
+                                  current: CURRENT_GAME_VERSION,
+                                  reason: assessment.errors[0] ?? '',
+                                })
+                              : t('compat.migrationDescOlder', {
+                                  target:
+                                    assessment.declaredTargetGameVersion ||
+                                    MIN_SUPPORTED_GAME_VERSION,
+                                  min: MIN_SUPPORTED_GAME_VERSION,
+                                  current: CURRENT_GAME_VERSION,
+                                })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const migrated = migrateManifestGameCompatibility(project.manifest);
+                              onUpdateManifest({
+                                minGameVersion: migrated.minGameVersion,
+                                supportedGameVersion: migrated.supportedGameVersion,
+                                maxGameVersion: migrated.maxGameVersion,
+                                minimumGameVersion: migrated.minimumGameVersion,
+                                maximumGameVersion: migrated.maximumGameVersion,
+                              });
+                            }}
+                            className="px-3 py-1 text-[11px] font-semibold rounded bg-blue-600 text-white hover:bg-blue-500 transition-colors shrink-0"
+                          >
+                            {assessment.status === 'error'
+                              ? t('compat.migrationActionFix', {
+                                  min: MIN_SUPPORTED_GAME_VERSION,
+                                  current: CURRENT_GAME_VERSION,
+                                })
+                              : t('compat.migrationActionUpdate', {
+                                  current: CURRENT_GAME_VERSION,
+                                })}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-200 dark:border-white/10">

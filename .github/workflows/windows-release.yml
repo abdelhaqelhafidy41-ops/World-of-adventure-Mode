@@ -2,6 +2,15 @@ name: Build Windows Installer & Portable EXE
 
 on:
   workflow_dispatch:
+    inputs:
+      game_version:
+        description: 'Target World of Adventure SemVer game version (e.g. X.Y.Z)'
+        required: true
+        type: string
+      min_game_version:
+        description: 'Optional minimum supported game version override'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -27,15 +36,42 @@ jobs:
             npm install --no-package-lock
           fi
 
-      - name: Verify version consistency
-        run: node scripts/sync-version.mjs --check
+      - name: Resolve WOA_GAME_VERSION and verify version consistency
+        shell: bash
+        env:
+          WOA_RELEASE_BUILD: 'true'
+          INPUT_GAME_VERSION: ${{ inputs.game_version }}
+          INPUT_MIN_GAME_VERSION: ${{ inputs.min_game_version }}
+          VAR_WOA_GAME_VERSION: ${{ vars.WOA_GAME_VERSION }}
+        run: |
+          ARGS=(--require --write-github-env)
+          if [ -n "${INPUT_GAME_VERSION}" ]; then
+            ARGS+=(--game-version "${INPUT_GAME_VERSION}")
+          elif [ -n "${VAR_WOA_GAME_VERSION}" ]; then
+            ARGS+=(--game-version "${VAR_WOA_GAME_VERSION}")
+          fi
+          if [ -n "${INPUT_MIN_GAME_VERSION}" ]; then
+            ARGS+=(--min-game-version "${INPUT_MIN_GAME_VERSION}")
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ARGS+=(--tag "${GITHUB_REF_NAME}")
+          fi
+          node scripts/resolve-game-version.mjs "${ARGS[@]}"
+          source <(node scripts/resolve-game-version.mjs "${ARGS[@]}" --format env)
+          export WOA_GAME_VERSION VITE_WOA_GAME_VERSION="${WOA_GAME_VERSION}"
+          export WOA_MIN_SUPPORTED_GAME_VERSION VITE_WOA_MIN_SUPPORTED_GAME_VERSION="${WOA_MIN_SUPPORTED_GAME_VERSION}"
+          node scripts/sync-version.mjs --check --require-game-version
 
       - name: Typecheck and run automated tests
+        env:
+          WOA_RELEASE_BUILD: 'true'
         run: |
           npm run lint
           npm test
 
       - name: Package Windows Portable and Setup EXEs
+        env:
+          WOA_RELEASE_BUILD: 'true'
         run: npm run pack:windows
 
       - name: Verify generated Windows executables

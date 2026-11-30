@@ -4,6 +4,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { getFileExtension } from '@/src/core/assets/assetPipeline';
+import {
+  lookupExactOrCaseMismatch,
+  parseCanonicalAssetUri,
+} from '@/src/core/assets/canonicalAssetUri';
 import { getAssetBlobRecord } from '@/src/core/storage/modRepository';
 import { t } from '@/src/i18n';
 import {
@@ -1080,16 +1084,39 @@ export class ModTestEngine {
   }> {
     const assets = this.snapshot?.assets ?? [];
     const trimmed = (modelRef ?? '').trim();
+    const parsedUri = parseCanonicalAssetUri(trimmed);
 
-    if (trimmed && !trimmed.startsWith('woa:')) {
-      const asset = assets.find(
-        (a) => a.path === trimmed || a.id === trimmed
-      );
-      if (!asset) {
+    if (trimmed && !parsedUri.isVerifiedBuiltin) {
+      let asset = assets.find((a) => a.id === trimmed);
+      let caseMismatchReported = false;
+      if (!asset && !parsedUri.isExternalOrUnsafe) {
+        const candidatePaths = Array.from(
+          new Set(
+            [
+              parsedUri.workspaceRelativePath,
+              parsedUri.packageRelativePath,
+              ...parsedUri.alternateWorkspacePaths,
+              ...parsedUri.alternatePackagePaths,
+            ].filter(Boolean)
+          )
+        );
+        const assetPathSet = new Set(assets.map((a) => a.path));
+        const assetPathLower = new Map(assets.map((a) => [a.path.toLowerCase(), a.path]));
+        const lookup = lookupExactOrCaseMismatch(candidatePaths, assetPathSet, assetPathLower);
+        if (lookup.status === 'exact') {
+          asset = assets.find((a) => a.path === lookup.path);
+        } else if (lookup.status === 'case_mismatch') {
+          caseMismatchReported = true;
+          this.callbacks.onRuntimeError?.(
+            `[ CASE_MISMATCH_ASSET_PATH ] ${entityLabel} model "${trimmed}" differs in letter casing from "${lookup.actualPath}".`
+          );
+        }
+      }
+      if (!asset && !caseMismatchReported) {
         this.callbacks.onRuntimeError?.(
           t('core.sandboxMissingAsset', { entity: entityLabel, model: trimmed })
         );
-      } else if (asset.blobKey) {
+      } else if (asset?.blobKey) {
         try {
           const rec = await getAssetBlobRecord(asset.blobKey);
           if (!rec) {
@@ -1127,7 +1154,7 @@ export class ModTestEngine {
             })
           );
         }
-      } else if (asset.preset) {
+      } else if (asset?.preset) {
         return {
           group: this.buildCompositePreset(
             asset.preset,
@@ -1873,7 +1900,7 @@ export class ModTestEngine {
     }
 
     // Optional model asset verification check
-    if (building.model && !building.model.startsWith('woa:')) {
+    if (building.model && !parseCanonicalAssetUri(building.model).isVerifiedBuiltin) {
       await this.resolveModelVisual(
         building.model,
         'beacon-pedestal',

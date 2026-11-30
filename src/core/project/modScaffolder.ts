@@ -33,11 +33,19 @@ import {
   serializeWoa3dAsset,
 } from '@/src/core/assets/assetPipeline';
 import {
+  createProceduralGlbBytes,
+  createValidPngBytes,
+  createValidWavBytes,
+  type ProceduralGlbVariant,
+  type ProceduralTextureVariant,
+} from '@/src/core/assets/proceduralAssets';
+import {
   createEmptyContentDatabase,
   createSampleContentDatabase,
   syncContentFilesInProject,
 } from '@/src/core/content/contentRegistry';
 import { applyTemplateToProject } from '@/src/core/project/modTemplates';
+import { saveAssetBlob } from '@/src/core/storage/modRepository';
 import { buildLocalizedExportMap, t } from '@/src/i18n';
 import {
   AssetPresetKind,
@@ -690,6 +698,325 @@ export function createStarterSampleProject(): ModProject {
       updatedAt: now,
     }
   );
+
+  // Add nested asset folders so FileExplorer displays sub-collections cleanly
+  const extraFolders: Array<{ id: string; name: string; path: string; parentPath: string }> = [
+    { id: 'dir_assets_models_monsters', name: 'monsters', path: 'assets/models/monsters', parentPath: 'assets/models' },
+    { id: 'dir_assets_models_npc', name: 'npc', path: 'assets/models/npc', parentPath: 'assets/models' },
+    { id: 'dir_assets_models_armor', name: 'armor', path: 'assets/models/armor', parentPath: 'assets/models' },
+    { id: 'dir_assets_textures_icons', name: 'icons', path: 'assets/textures/icons', parentPath: 'assets/textures' },
+  ];
+  for (const folder of extraFolders) {
+    if (!project.files.some((f) => f.path === folder.path)) {
+      project.files.push({
+        id: folder.id,
+        name: folder.name,
+        path: folder.path,
+        parentPath: folder.parentPath,
+        type: 'folder',
+        updatedAt: now,
+      });
+    }
+  }
+
+  const registerSampleGlb = (spec: {
+    id: string;
+    name: string;
+    path: string;
+    variant: ProceduralGlbVariant;
+    modCategory: ModAsset['modCategory'];
+    contentType: ModAsset['contentType'];
+    ownerId?: string;
+    triangleEstimate: number;
+    dimensions: { width: number; height: number; depth: number };
+    color: string;
+    accentColor: string;
+  }) => {
+    const bytes = createProceduralGlbBytes(spec.variant);
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const blobKey = `${project.manifest.modId}/${spec.id}`;
+    void saveAssetBlob(blobKey, buf, 'model/gltf-binary');
+    const fileName = spec.path.split('/').pop() ?? spec.path;
+    const parentPath = spec.path.split('/').slice(0, -1).join('/');
+    project.assets.push({
+      id: spec.id,
+      name: spec.name,
+      path: spec.path,
+      type: '3d-model',
+      contentType: spec.contentType,
+      modCategory: spec.modCategory,
+      ...(spec.contentType ? { supportedContentReferences: [spec.contentType] } : {}),
+      blobKey,
+      mimeType: 'model/gltf-binary',
+      originalFileName: fileName,
+      isImported: true,
+      format: 'GLB',
+      sizeBytes: bytes.byteLength,
+      triangleEstimate: spec.triangleEstimate,
+      dimensions: spec.dimensions,
+      pivotMode: 'bottom-center',
+      collision: { shape: 'box', scale: 1, offsetY: 0 },
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      material: {
+        color: spec.color,
+        accentColor: spec.accentColor,
+        roughness: 0.35,
+        metalness: 0.65,
+        emissiveIntensity: 0.25,
+        wireframe: false,
+      },
+      metadata: {
+        source: 'sample-glb',
+        ...(spec.ownerId ? { ownerId: spec.ownerId } : {}),
+      },
+      createdAt: now,
+    });
+    project.files.push({
+      id: `file_${spec.id}`,
+      name: fileName,
+      path: spec.path,
+      parentPath,
+      type: 'asset-3d',
+      assetId: spec.id,
+      updatedAt: now,
+    });
+  };
+
+  registerSampleGlb({
+    id: 'asset_sample_clockwork_sentinel',
+    name: 'Clockwork Sentinel',
+    path: 'assets/models/monsters/clockwork_sentinel.glb',
+    variant: 'clockwork_sentinel',
+    modCategory: 'monsters',
+    contentType: 'monsters',
+    ownerId: `${project.manifest.modId}:clockwork_sentinel`,
+    triangleEstimate: 120,
+    dimensions: { width: 1.68, height: 2.01, depth: 0.6 },
+    color: '#C78E3D',
+    accentColor: '#38BDF8',
+  });
+  registerSampleGlb({
+    id: 'asset_sample_warden_kael',
+    name: 'Warden Kael',
+    path: 'assets/models/npc/warden_kael.glb',
+    variant: 'warden_kael',
+    modCategory: 'npcs',
+    contentType: 'npcs',
+    ownerId: `${project.manifest.modId}:warden_kael`,
+    triangleEstimate: 84,
+    dimensions: { width: 1.0, height: 1.98, depth: 0.5 },
+    color: '#304A70',
+    accentColor: '#F59E0B',
+  });
+  registerSampleGlb({
+    id: 'asset_sample_skyguard_cuirass',
+    name: 'Skyguard Cuirass',
+    path: 'assets/models/armor/skyguard_cuirass.glb',
+    variant: 'skyguard_cuirass',
+    modCategory: 'armor',
+    contentType: 'armor',
+    ownerId: `${project.manifest.modId}:skyguard_cuirass`,
+    triangleEstimate: 60,
+    dimensions: { width: 1.2, height: 1.19, depth: 0.44 },
+    color: '#8FA3BD',
+    accentColor: '#38BDF8',
+  });
+  registerSampleGlb({
+    id: 'asset_sample_iron_gate',
+    name: 'Sanctum Iron Gate',
+    path: 'assets/models/iron_gate.glb',
+    variant: 'iron_gate',
+    modCategory: 'buildings',
+    contentType: 'buildings',
+    ownerId: `${project.manifest.modId}:skyreach_waystone_shrine`,
+    triangleEstimate: 72,
+    dimensions: { width: 1.64, height: 2.4, depth: 0.14 },
+    color: '#3D4552',
+    accentColor: '#94A3B8',
+  });
+  registerSampleGlb({
+    id: 'asset_sample_lancet_window',
+    name: 'Astral Lancet Window',
+    path: 'assets/models/lancet_window.glb',
+    variant: 'lancet_window',
+    modCategory: 'buildings',
+    contentType: 'buildings',
+    ownerId: `${project.manifest.modId}:skyreach_waystone_shrine`,
+    triangleEstimate: 48,
+    dimensions: { width: 0.94, height: 1.8, depth: 0.18 },
+    color: '#4D596B',
+    accentColor: '#38BDF8',
+  });
+
+  const registerSamplePng = (spec: {
+    id: string;
+    name: string;
+    path: string;
+    variant: ProceduralTextureVariant;
+    contentType: ModAsset['contentType'];
+    primaryHex?: string;
+    accentHex?: string;
+  }) => {
+    const bytes = createValidPngBytes({
+      width: 32,
+      height: 32,
+      variant: spec.variant,
+      primaryHex: spec.primaryHex,
+      accentHex: spec.accentHex,
+    });
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const blobKey = `${project.manifest.modId}/${spec.id}`;
+    void saveAssetBlob(blobKey, buf, 'image/png');
+    const fileName = spec.path.split('/').pop() ?? spec.path;
+    const parentPath = spec.path.split('/').slice(0, -1).join('/');
+    project.assets.push({
+      id: spec.id,
+      name: spec.name,
+      path: spec.path,
+      type: 'texture',
+      contentType: spec.contentType,
+      blobKey,
+      mimeType: 'image/png',
+      originalFileName: fileName,
+      isImported: true,
+      format: 'PNG',
+      sizeBytes: bytes.byteLength,
+      triangleEstimate: 0,
+      resolution: { width: 32, height: 32 },
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      material: {
+        color: spec.primaryHex ?? '#334155',
+        accentColor: spec.accentHex ?? '#38BDF8',
+        roughness: 0.5,
+        metalness: 0.1,
+        emissiveIntensity: 0,
+        wireframe: false,
+      },
+      metadata: { source: 'sample-png' },
+      createdAt: now,
+    });
+    project.files.push({
+      id: `file_${spec.id}`,
+      name: fileName,
+      path: spec.path,
+      parentPath,
+      type: 'texture',
+      assetId: spec.id,
+      updatedAt: now,
+    });
+  };
+
+  registerSamplePng({
+    id: 'asset_sample_slate_albedo',
+    name: 'Stone Slate Albedo',
+    path: 'assets/textures/stone_slate_albedo.png',
+    variant: 'slate_albedo',
+    contentType: 'textures',
+    primaryHex: '#334155',
+    accentHex: '#38BDF8',
+  });
+  registerSamplePng({
+    id: 'asset_sample_slate_normal',
+    name: 'Stone Slate Normal',
+    path: 'assets/textures/stone_slate_normal.png',
+    variant: 'slate_normal',
+    contentType: 'textures',
+    primaryHex: '#8080F8',
+    accentHex: '#A0A0FF',
+  });
+  registerSamplePng({
+    id: 'asset_sample_icon_aether_shard',
+    name: 'Aether Shard Icon',
+    path: 'assets/textures/icons/aether_shard.png',
+    variant: 'aether_shard_icon',
+    contentType: 'textures',
+  });
+  registerSamplePng({
+    id: 'asset_sample_icon_tonic_blue',
+    name: 'Skyreach Tonic Icon',
+    path: 'assets/textures/icons/tonic_blue.png',
+    variant: 'sky_tonic_icon',
+    contentType: 'textures',
+  });
+  registerSamplePng({
+    id: 'asset_sample_icon_relic_broadsword',
+    name: 'Relic Broadsword Icon',
+    path: 'assets/textures/icons/relic_broadsword.png',
+    variant: 'relic_broadsword_icon',
+    contentType: 'textures',
+  });
+  registerSamplePng({
+    id: 'asset_sample_icon_skyguard_cuirass',
+    name: 'Skyguard Cuirass Icon',
+    path: 'assets/textures/icons/skyguard_cuirass.png',
+    variant: 'skyguard_cuirass_icon',
+    contentType: 'textures',
+  });
+
+  // Packaged WAV audio asset for sfx_astral_slash / relic_broadsword
+  {
+    const wavBytes = createValidWavBytes({
+      durationSeconds: 0.45,
+      sampleRate: 22050,
+      baseFreqHz: 540,
+      overtoneFreqHz: 1080,
+    });
+    const wavBuf = wavBytes.buffer.slice(wavBytes.byteOffset, wavBytes.byteOffset + wavBytes.byteLength) as ArrayBuffer;
+    const wavId = 'asset_sample_sword_resonance';
+    const wavPath = 'assets/audio/sword_resonance.wav';
+    const wavBlobKey = `${project.manifest.modId}/${wavId}`;
+    void saveAssetBlob(wavBlobKey, wavBuf, 'audio/wav');
+    project.assets.push({
+      id: wavId,
+      name: 'Sword Resonance SFX',
+      path: wavPath,
+      type: 'audio',
+      contentType: 'sounds',
+      blobKey: wavBlobKey,
+      mimeType: 'audio/wav',
+      originalFileName: 'sword_resonance.wav',
+      isImported: true,
+      format: 'WAV',
+      sizeBytes: wavBytes.byteLength,
+      triangleEstimate: 0,
+      durationSeconds: 0.45,
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      material: {
+        color: '#38BDF8',
+        accentColor: '#38BDF8',
+        roughness: 0.5,
+        metalness: 0.1,
+        emissiveIntensity: 0,
+        wireframe: false,
+      },
+      metadata: {
+        source: 'sample-wav',
+        ownerId: `${project.manifest.modId}:sfx_astral_slash`,
+      },
+      createdAt: now,
+    });
+    project.files.push({
+      id: `file_${wavId}`,
+      name: 'sword_resonance.wav',
+      path: wavPath,
+      parentPath: 'assets/audio',
+      type: 'audio',
+      assetId: wavId,
+      updatedAt: now,
+    });
+  }
 
   const sampleContents = createSampleContentDatabase(project.manifest.modId, now);
   return syncContentFilesInProject(project, sampleContents);

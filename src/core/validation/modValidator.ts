@@ -13,6 +13,11 @@ import {
   parseAndValidateWoa3dContent,
 } from '@/src/core/assets/assetPipeline';
 import {
+  inspectGlbBinary,
+  lookupExactOrCaseMismatch,
+  parseCanonicalAssetUri,
+} from '@/src/core/assets/canonicalAssetUri';
+import {
   CONTENT_FILE_PATHS,
   CONTENT_KIND_LABELS,
   EXTENDED_CONFIG_FILE_PATHS,
@@ -1026,6 +1031,7 @@ export async function validateModProject(
   // ---------------------------------------------------------------------------
   const seenNormalizedFilePaths = new Map<string, string>();
   const filePathSet = new Set<string>();
+  const filePathLowerMap = new Map<string, string>();
 
   for (const file of files) {
     const pathErr = analyzeArchivePath(file.path);
@@ -1061,6 +1067,7 @@ export async function validateModProject(
 
     if (file.type !== 'folder') {
       filePathSet.add(file.path);
+      filePathLowerMap.set(file.path.toLowerCase(), file.path);
 
       if (isBlockedExecutableFile(file.path)) {
         pushIssue('error', 'BLOCKED_EXECUTABLE_FILE', 'security', {
@@ -1281,6 +1288,9 @@ export async function validateModProject(
   // ---------------------------------------------------------------------------
   const assetIdsSeen = new Set<string>();
   const assetByPath = new Map<string, ModAsset>();
+  const assetPathSet = new Set<string>();
+  const assetPathLowerMap = new Map<string, string>();
+  const validAssetBlobPaths = new Set<string>();
   const parsedWoa3dByPath = new Map<string, ParsedWoa3dAsset>();
   const blobCache = new Map<string, { data: ArrayBuffer; mimeType: string } | null>();
 
@@ -1320,6 +1330,8 @@ export async function validateModProject(
     }
 
     assetByPath.set(asset.path, asset);
+    assetPathSet.add(asset.path);
+    assetPathLowerMap.set(asset.path.toLowerCase(), asset.path);
 
     if (!filePathSet.has(asset.path)) {
       pushIssue('error', 'MISSING_ASSET_FILE_NODE', 'assets', {
@@ -1429,9 +1441,13 @@ export async function validateModProject(
     }
 
     const ext = getFileExtension(asset.path);
+    const isTextWoa3d = ext === 'woa3d';
     const blobRecord = asset.blobKey ? await loadBlob(asset.blobKey) : null;
 
-    if (asset.blobKey && (!blobRecord || blobRecord.data.byteLength === 0)) {
+    if (
+      (!isTextWoa3d && (!asset.blobKey || !blobRecord || blobRecord.data.byteLength === 0)) ||
+      (isTextWoa3d && asset.blobKey && (!blobRecord || blobRecord.data.byteLength === 0))
+    ) {
       pushIssue('error', 'MISSING_ASSET_BINARY', 'assets', {
         file: asset.path,
         object: asset.name,
@@ -1442,6 +1458,10 @@ export async function validateModProject(
         targetRef: asset.id,
       });
       continue;
+    }
+
+    if (!isTextWoa3d && blobRecord && blobRecord.data.byteLength > 0) {
+      validAssetBlobPaths.add(asset.path);
     }
 
     // Validate 3D Models
@@ -1462,6 +1482,7 @@ export async function validateModProject(
           try {
             const parsedWoa3d = parseAndValidateWoa3dContent(node.content);
             parsedWoa3dByPath.set(asset.path, parsedWoa3d);
+            validAssetBlobPaths.add(asset.path);
             if (parsedWoa3d.schemaVersion !== undefined) {
               detectedSchemaVersion = Math.max(
                 detectedSchemaVersion ?? 0,
@@ -1542,6 +1563,81 @@ export async function validateModProject(
               targetRef: asset.id,
             });
           } else {
+            const glbInspect = inspectGlbBinary(bytes, asset.path);
+            if (!glbInspect.valid) {
+              pushIssue('error', 'INVALID_3D_MODEL', 'models', {
+                file: asset.path,
+                object: asset.name,
+                property: 'glbContainer',
+                problem: glbInspect.errors.join(' '),
+                suggestion: t('validator.glbParseSuggestion'),
+                targetType: 'asset',
+                targetRef: asset.id,
+              });
+            } else {
+              const baseDir = asset.path.split('/').slice(0, -1).join('/');
+              for (const bufUri of glbInspect.externalBufferUris) {
+                const resolvedBuf = normalizeRelativeRef(baseDir, bufUri);
+                const lookup = lookupExactOrCaseMismatch(
+                  [resolvedBuf],
+                  filePathSet,
+                  filePathLowerMap
+                );
+                if (lookup.status === 'case_mismatch') {
+                  pushIssue('error', 'CASE_MISMATCH_ASSET_PATH', 'models', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: 'buffers.uri',
+                    problem: `GLB external buffer "${bufUri}" resolves to "${lookup.requestedPath}", differing in letter casing from "${lookup.actualPath}".`,
+                    suggestion: `Match exact letter casing "${lookup.actualPath}".`,
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                } else if (lookup.status === 'missing') {
+                  pushIssue('error', 'MISSING_MODEL_BUFFER', 'models', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: 'buffers.uri',
+                    problem: t('validator.gltfMissingBufferProblem', { uri: bufUri }),
+                    suggestion: t('validator.gltfMissingBufferSuggestion'),
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                }
+              }
+              for (const imgUri of glbInspect.externalImageUris) {
+                const resolvedImg = normalizeRelativeRef(baseDir, imgUri);
+                const texFallback = `assets/textures/${imgUri.split('/').pop()}`;
+                const lookup = lookupExactOrCaseMismatch(
+                  [resolvedImg, texFallback],
+                  filePathSet,
+                  filePathLowerMap
+                );
+                if (lookup.status === 'case_mismatch') {
+                  pushIssue('error', 'CASE_MISMATCH_ASSET_PATH', 'textures', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: `images[${imgUri}]`,
+                    problem: `GLB external texture "${imgUri}" differs in letter casing from "${lookup.actualPath}".`,
+                    suggestion: `Match exact letter casing "${lookup.actualPath}".`,
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                } else if (lookup.status === 'missing') {
+                  pushIssue('error', 'MISSING_TEXTURE', 'textures', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: `images[${imgUri}]`,
+                    problem: t('validator.gltfMissingTextureProblem', { uri: imgUri }),
+                    suggestion: t('validator.gltfMissingTextureSuggestion', {
+                      file: imgUri.split('/').pop() ?? imgUri,
+                    }),
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                }
+              }
+            }
             try {
               const stats = await inspect3DBuffer(blobRecord.data, 'glb');
               if (stats.triangleEstimate <= 0 || stats.meshCount <= 0) {
@@ -1604,7 +1700,22 @@ export async function validateModProject(
             for (const buf of gltfJson.buffers ?? []) {
               if (buf.uri && !buf.uri.startsWith('data:')) {
                 const resolvedBuf = normalizeRelativeRef(baseDir, buf.uri);
-                if (!filePathSet.has(resolvedBuf)) {
+                const bufLookup = lookupExactOrCaseMismatch(
+                  [resolvedBuf],
+                  filePathSet,
+                  filePathLowerMap
+                );
+                if (bufLookup.status === 'case_mismatch') {
+                  pushIssue('error', 'CASE_MISMATCH_ASSET_PATH', 'models', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: 'buffers.uri',
+                    problem: `glTF buffer "${buf.uri}" differs in letter casing from "${bufLookup.actualPath}".`,
+                    suggestion: `Match exact letter casing "${bufLookup.actualPath}".`,
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                } else if (bufLookup.status === 'missing') {
                   pushIssue('error', 'MISSING_MODEL_BUFFER', 'models', {
                     file: asset.path,
                     object: asset.name,
@@ -1621,7 +1732,22 @@ export async function validateModProject(
               if (img.uri && !img.uri.startsWith('data:')) {
                 const resolvedImg = normalizeRelativeRef(baseDir, img.uri);
                 const texFallback = `assets/textures/${img.uri.split('/').pop()}`;
-                if (!filePathSet.has(resolvedImg) && !filePathSet.has(texFallback)) {
+                const imgLookup = lookupExactOrCaseMismatch(
+                  [resolvedImg, texFallback],
+                  filePathSet,
+                  filePathLowerMap
+                );
+                if (imgLookup.status === 'case_mismatch') {
+                  pushIssue('error', 'CASE_MISMATCH_ASSET_PATH', 'textures', {
+                    file: asset.path,
+                    object: asset.name,
+                    property: `images[${img.name || img.uri}]`,
+                    problem: `glTF texture "${img.uri}" differs in letter casing from "${imgLookup.actualPath}".`,
+                    suggestion: `Match exact letter casing "${imgLookup.actualPath}".`,
+                    targetType: 'asset',
+                    targetRef: asset.id,
+                  });
+                } else if (imgLookup.status === 'missing') {
                   pushIssue('error', 'MISSING_TEXTURE', 'textures', {
                     file: asset.path,
                     object: asset.name,
@@ -1804,6 +1930,90 @@ export async function validateModProject(
     Map<string, { file: string; objectLabel: string; property: string; targetRef: string }>
   >();
 
+  const resolveAssetUriInProject = (
+    rawRef: string
+  ): {
+    status: 'builtin' | 'exact' | 'case_mismatch' | 'missing' | 'unsafe' | 'external';
+    matchedAsset?: ModAsset;
+    resolvedPath: string;
+    actualPath?: string;
+    expectedPackagePath: string;
+    unsafeReason?: string;
+  } => {
+    const parsedUri = parseCanonicalAssetUri(rawRef, manifest.modId);
+    if (parsedUri.isExternalOrUnsafe) {
+      if (isExternalUrlOrAbsPath(parsedUri.trimmed)) {
+        return {
+          status: 'external',
+          resolvedPath: parsedUri.trimmed,
+          expectedPackagePath: parsedUri.trimmed,
+          unsafeReason: parsedUri.unsafeReason,
+        };
+      }
+      return {
+        status: 'unsafe',
+        resolvedPath: parsedUri.trimmed,
+        expectedPackagePath: parsedUri.trimmed,
+        unsafeReason: parsedUri.unsafeReason,
+      };
+    }
+    if (parsedUri.isVerifiedBuiltin) {
+      return {
+        status: 'builtin',
+        resolvedPath: parsedUri.trimmed,
+        expectedPackagePath: parsedUri.packageRelativePath,
+      };
+    }
+
+    const candidates = Array.from(
+      new Set(
+        [
+          parsedUri.workspaceRelativePath,
+          parsedUri.packageRelativePath,
+          ...parsedUri.alternateWorkspacePaths,
+          ...parsedUri.alternatePackagePaths,
+        ].filter(Boolean)
+      )
+    );
+    const fileLookup = lookupExactOrCaseMismatch(candidates, filePathSet, filePathLowerMap);
+    const assetLookup = lookupExactOrCaseMismatch(candidates, assetPathSet, assetPathLowerMap);
+
+    if (fileLookup.status === 'exact' || assetLookup.status === 'exact') {
+      const exactPath =
+        assetLookup.status === 'exact'
+          ? assetLookup.path
+          : (fileLookup as { status: 'exact'; path: string }).path;
+      const matchedAsset =
+        assetByPath.get(exactPath) ??
+        (fileLookup.status === 'exact' ? assetByPath.get(fileLookup.path) : undefined);
+      return {
+        status: 'exact',
+        matchedAsset,
+        resolvedPath: matchedAsset?.path ?? exactPath,
+        expectedPackagePath: parsedUri.packageRelativePath || exactPath,
+      };
+    }
+
+    if (fileLookup.status === 'case_mismatch' || assetLookup.status === 'case_mismatch') {
+      const mismatch =
+        fileLookup.status === 'case_mismatch'
+          ? fileLookup
+          : (assetLookup as { status: 'case_mismatch'; requestedPath: string; actualPath: string });
+      return {
+        status: 'case_mismatch',
+        resolvedPath: mismatch.requestedPath,
+        actualPath: mismatch.actualPath,
+        expectedPackagePath: parsedUri.packageRelativePath || mismatch.requestedPath,
+      };
+    }
+
+    return {
+      status: 'missing',
+      resolvedPath: parsedUri.workspaceRelativePath || parsedUri.trimmed,
+      expectedPackagePath: parsedUri.packageRelativePath || parsedUri.trimmed,
+    };
+  };
+
   const checkAssetRef = (
     file: string,
     objectLabel: string,
@@ -1815,22 +2025,13 @@ export async function validateModProject(
   ) => {
     const trimmed = refValue.trim();
     if (!trimmed) return; // required check handled by validate*
-    if (trimmed.startsWith('woa:')) {
-      if (trimmed.length <= 4) {
-        pushIssue('error', 'BROKEN_ASSET_REFERENCE', 'assets', {
-          file,
-          object: objectLabel,
-          property,
-          problem: t('validator.builtinAssetIncompleteProblem', { ref: trimmed }),
-          suggestion: t('validator.builtinAssetIncompleteSuggestion'),
-          targetType: 'content',
-          targetRef,
-        });
-      }
+
+    const resolution = resolveAssetUriInProject(trimmed);
+    if (resolution.status === 'builtin') {
       return;
     }
 
-    if (isExternalUrlOrAbsPath(trimmed)) {
+    if (resolution.status === 'external') {
       pushIssue('error', 'EXTERNAL_ASSET_REFERENCE', 'assets', {
         file,
         object: objectLabel,
@@ -1843,8 +2044,8 @@ export async function validateModProject(
       return;
     }
 
-    const unsafe = analyzeArchivePath(trimmed);
-    if (unsafe) {
+    if (resolution.status === 'unsafe') {
+      const unsafe = analyzeArchivePath(trimmed) ?? resolution.unsafeReason ?? 'Unsafe archive path';
       pushIssue('error', 'UNSAFE_ARCHIVE_PATH', 'security', {
         file,
         object: objectLabel,
@@ -1860,33 +2061,36 @@ export async function validateModProject(
       return;
     }
 
-    const audioAltPath = trimmed.startsWith('assets/sounds/')
-      ? trimmed.replace(/^assets\/sounds\//, 'assets/audio/')
-      : trimmed.startsWith('assets/audio/')
-        ? trimmed.replace(/^assets\/audio\//, 'assets/sounds/')
-        : null;
-    const matchedAsset =
-      assetByPath.get(trimmed) ?? (audioAltPath ? assetByPath.get(audioAltPath) : undefined);
-    const hasFile =
-      filePathSet.has(trimmed) || (audioAltPath !== null && filePathSet.has(audioAltPath));
+    if (resolution.status === 'case_mismatch') {
+      pushIssue('error', 'CASE_MISMATCH_ASSET_PATH', expectedType === 'texture' ? 'textures' : 'assets', {
+        file,
+        object: objectLabel,
+        property,
+        problem: `[ CASE_MISMATCH_ASSET_PATH ] Asset reference "${trimmed}" (resolved "${resolution.resolvedPath}") differs in letter casing from packaged file "${resolution.actualPath}" (referenced by ${objectLabel} in ${file}).`,
+        suggestion: `Update "${property}" to match exact letter casing "${resolution.actualPath}".`,
+        targetType: 'content',
+        targetRef,
+      });
+      return;
+    }
 
-    if (!matchedAsset && !hasFile) {
+    if (resolution.status === 'missing') {
       const code = expectedType === 'texture' ? 'MISSING_TEXTURE' : 'BROKEN_ASSET_REFERENCE';
       const cat: ValidationCategory = expectedType === 'texture' ? 'textures' : 'assets';
       pushIssue('error', code, cat, {
         file,
         object: objectLabel,
         property,
-        problem: t('validator.missingAssetRefProblem', {
-          type: assetTypeLabel(expectedType),
-          ref: trimmed,
-        }),
+        problem: `[ MISSING_MOD_ASSET ] Missing ${assetTypeLabel(expectedType)} "${trimmed}" (expected package path "${resolution.expectedPackagePath}"), referenced by "${objectLabel}" in ${file} (${property}).`,
         suggestion: t('validator.missingAssetRefSuggestion'),
         targetType: 'content',
         targetRef,
       });
       return;
     }
+
+    const matchedAsset = resolution.matchedAsset;
+    const resolvedPath = resolution.resolvedPath;
 
     if (matchedAsset && !getAssetFormatSpec(matchedAsset.path)) {
       pushIssue('error', 'UNSUPPORTED_ASSET_FORMAT', 'assets', {
@@ -1924,16 +2128,16 @@ export async function validateModProject(
     if (expectedType === '3d-model' && expectedContentKind) {
       const canonicalRefKind =
         normalizeCanonicalContentType(expectedContentKind) ?? String(expectedContentKind);
-      let kindMap = referencedModelKindsByPath.get(trimmed);
+      let kindMap = referencedModelKindsByPath.get(resolvedPath);
       if (!kindMap) {
         kindMap = new Map();
-        referencedModelKindsByPath.set(trimmed, kindMap);
+        referencedModelKindsByPath.set(resolvedPath, kindMap);
       }
       if (!kindMap.has(canonicalRefKind)) {
         kindMap.set(canonicalRefKind, { file, objectLabel, property, targetRef });
       }
 
-      const parsedWoa3d = parsedWoa3dByPath.get(trimmed);
+      const parsedWoa3d = parsedWoa3dByPath.get(resolvedPath);
       const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
       const modelContentType = parsedWoa3d?.contentType ?? matchedAsset?.contentType;
       if (isDisallowedGenericDataCategory(modelModCategory) || isDisallowedGenericDataCategory(modelContentType)) {
@@ -1943,7 +2147,7 @@ export async function validateModProject(
           file,
           object: objectLabel,
           property,
-          problem: `Model "${trimmed}" uses unsupported generic category "data" for ${expectedContentKind}.`,
+          problem: `Model "${resolvedPath}" uses unsupported generic category "data" for ${expectedContentKind}.`,
           suggestion: t('validator.modelCategoryMismatchSuggestion', {
             expectedCategories: allowedCategories.join(', '),
           }),
@@ -2142,13 +2346,20 @@ export async function validateModProject(
     checkAssetRef(CONTENT_FILE_PATHS.item, label, 'icon', item.icon, 'texture', `item:${item.uid}`);
   });
 
+  const audioCueIdSet = new Set((contents.audioCues ?? []).map((c) => c.id.trim()).filter(Boolean));
+
   contents.weapons.forEach((weapon) => {
     pushContentValidation('weapon', weapon, validateWeapon(weapon, manifest.modId, idIndex));
     const label = `${weapon.name || 'Weapon'} (${weapon.id})`;
     const ref = `weapon:${weapon.uid}`;
     checkAssetRef(CONTENT_FILE_PATHS.weapon, label, 'model', weapon.model, '3d-model', ref, 'weapon');
     checkAssetRef(CONTENT_FILE_PATHS.weapon, label, 'icon', weapon.icon, 'texture', ref);
-    checkAssetRef(CONTENT_FILE_PATHS.weapon, label, 'sound', weapon.sound, 'audio', ref);
+    const cleanSound = weapon.sound.trim();
+    if (cleanSound && audioCueIdSet.has(cleanSound)) {
+      checkNamespacedReference(CONTENT_FILE_PATHS.weapon, label, 'sound', cleanSound, ref);
+    } else {
+      checkAssetRef(CONTENT_FILE_PATHS.weapon, label, 'sound', weapon.sound, 'audio', ref);
+    }
   });
 
   contents.armor.forEach((armor) => {
@@ -2301,11 +2512,104 @@ export async function validateModProject(
     );
   });
 
+  const spawnTargetEntityMap = new Map<
+    string,
+    { kind: string; label: string; model: string; icon?: string }
+  >();
+  contents.items.forEach((it) =>
+    spawnTargetEntityMap.set(it.id.trim(), {
+      kind: 'item',
+      label: `${it.name || 'Item'} (${it.id})`,
+      model: '',
+      icon: it.icon?.trim() ?? '',
+    })
+  );
+  contents.monsters.forEach((m) =>
+    spawnTargetEntityMap.set(m.id.trim(), {
+      kind: 'monster',
+      label: `${m.name || 'Monster'} (${m.id})`,
+      model: m.model?.trim() ?? '',
+    })
+  );
+  contents.npcs.forEach((n) =>
+    spawnTargetEntityMap.set(n.id.trim(), {
+      kind: 'npc',
+      label: `${n.name || 'NPC'} (${n.id})`,
+      model: n.model?.trim() ?? '',
+    })
+  );
+  contents.weapons.forEach((w) =>
+    spawnTargetEntityMap.set(w.id.trim(), {
+      kind: 'weapon',
+      label: `${w.name || 'Weapon'} (${w.id})`,
+      model: w.model?.trim() ?? '',
+    })
+  );
+  contents.armor.forEach((a) =>
+    spawnTargetEntityMap.set(a.id.trim(), {
+      kind: 'armor',
+      label: `${a.name || 'Armor'} (${a.id})`,
+      model: a.model?.trim() ?? '',
+    })
+  );
+  contents.buildings.forEach((b) =>
+    spawnTargetEntityMap.set(b.id.trim(), {
+      kind: 'building',
+      label: `${b.name || 'Building'} (${b.id})`,
+      model: b.model?.trim() ?? '',
+    })
+  );
+  (contents.worldObjects ?? []).forEach((wo) =>
+    spawnTargetEntityMap.set(wo.id.trim(), {
+      kind: 'world_object',
+      label: `${wo.name || 'World Object'} (${wo.id})`,
+      model: wo.model?.trim() ?? '',
+    })
+  );
+
   contents.spawns.forEach((spawn) => {
     pushContentValidation('spawn', spawn, validateSpawn(spawn, manifest.modId, idIndex));
     const label = `${spawn.name || 'Spawn'} (${spawn.id})`;
     const ref = `spawn:${spawn.uid}`;
     checkNamespacedReference(CONTENT_FILE_PATHS.spawn, label, 'entityId', spawn.entityId, ref);
+    const targetEntity = spawnTargetEntityMap.get(spawn.entityId.trim());
+    if (targetEntity) {
+      const targetVisualRef = targetEntity.model || (targetEntity.kind === 'item' ? targetEntity.icon ?? '' : '');
+      if (!targetVisualRef) {
+        pushIssue('error', 'MISSING_SPAWN_MODEL_ASSET', 'models', {
+          file: CONTENT_FILE_PATHS.spawn,
+          object: label,
+          property: 'entityId',
+          problem: `Spawn "${spawn.id}" targets ${targetEntity.kind} "${spawn.entityId}", which has no 3D model defined.`,
+          suggestion: `Assign a valid 3D model asset (.glb or .woa3d) to "${spawn.entityId}".`,
+          targetType: 'content',
+          targetRef: ref,
+        });
+      } else {
+        const modelRes = resolveAssetUriInProject(targetVisualRef);
+        if (modelRes.status === 'missing' || modelRes.status === 'case_mismatch' || modelRes.status === 'unsafe' || modelRes.status === 'external') {
+          pushIssue('error', 'MISSING_SPAWN_MODEL_ASSET', 'models', {
+            file: CONTENT_FILE_PATHS.spawn,
+            object: label,
+            property: 'entityId',
+            problem: `[ MISSING_MOD_ASSET ] Spawn "${spawn.id}" targets "${spawn.entityId}" whose model "${targetVisualRef}" cannot be resolved in the mod package (${modelRes.status}).`,
+            suggestion: `Package "${modelRes.expectedPackagePath}" or fix the model path on "${spawn.entityId}".`,
+            targetType: 'content',
+            targetRef: ref,
+          });
+        } else if (modelRes.status === 'exact' && !validAssetBlobPaths.has(modelRes.resolvedPath)) {
+          pushIssue('error', 'MISSING_SPAWN_MODEL_ASSET', 'models', {
+            file: CONTENT_FILE_PATHS.spawn,
+            object: label,
+            property: 'entityId',
+            problem: `Spawn "${spawn.id}" targets "${spawn.entityId}" whose model "${targetVisualRef}" is missing valid binary/3D data.`,
+            suggestion: `Re-import or repair "${modelRes.resolvedPath}" before exporting.`,
+            targetType: 'content',
+            targetRef: ref,
+          });
+        }
+      }
+    }
     if (spawn.conditions.requiredQuestId.trim()) {
       checkNamespacedReference(
         CONTENT_FILE_PATHS.spawn,
@@ -2605,14 +2909,17 @@ export async function validateModProject(
           );
         }
         if (typeof entry.sound === 'string' && entry.sound.trim()) {
-          checkAssetRef(
-            file.path,
-            label,
-            'sound',
-            entry.sound,
-            'audio',
-            `${file.path}#${entryId}`
-          );
+          const cleanSound = entry.sound.trim();
+          if (!audioCueIdSet.has(cleanSound)) {
+            checkAssetRef(
+              file.path,
+              label,
+              'sound',
+              entry.sound,
+              'audio',
+              `${file.path}#${entryId}`
+            );
+          }
         }
       });
     } catch {
@@ -2721,6 +3028,26 @@ export async function validateModProject(
         targetType: 'content',
         targetRef: ref,
       });
+    } else if (
+      sc.enabled &&
+      sc.locations.some((loc) => loc.enabled !== false) &&
+      entry.model?.trim()
+    ) {
+      const spawnModelRes = resolveAssetUriInProject(entry.model.trim());
+      if (
+        spawnModelRes.status === 'exact' &&
+        !validAssetBlobPaths.has(spawnModelRes.resolvedPath)
+      ) {
+        pushIssue('error', 'MISSING_SPAWN_MODEL_ASSET', 'models', {
+          file,
+          object: label,
+          property: 'model',
+          problem: `Spawnable ${contentKind} "${entry.id}" references model "${entry.model}" without valid binary/3D data.`,
+          suggestion: `Re-import or repair "${spawnModelRes.resolvedPath}".`,
+          targetType: 'content',
+          targetRef: ref,
+        });
+      }
     }
 
     sc.locations.forEach((loc, idx) => {
@@ -3169,7 +3496,9 @@ export async function validateModProject(
             : typeof entry.model === 'string'
               ? entry.model.trim()
               : '';
-        if (!modelRef || modelRef.startsWith('woa:')) continue;
+        if (!modelRef) continue;
+        const regUriRes = resolveAssetUriInProject(modelRef);
+        if (regUriRes.status === 'builtin') continue;
         // Entries backed by content data files already validate through their content loops above
         if (
           typeof entry.dataFile === 'string' &&
@@ -3179,8 +3508,9 @@ export async function validateModProject(
           continue;
         }
 
-        const parsedWoa3d = parsedWoa3dByPath.get(modelRef);
-        const matchedAsset = assetByPath.get(modelRef);
+        const resolvedRegPath = regUriRes.resolvedPath;
+        const parsedWoa3d = parsedWoa3dByPath.get(resolvedRegPath);
+        const matchedAsset = regUriRes.matchedAsset ?? assetByPath.get(resolvedRegPath);
         const modelModCategory = parsedWoa3d?.modCategory ?? matchedAsset?.modCategory;
         const modelContentType = parsedWoa3d?.contentType ?? matchedAsset?.contentType;
         if (!modelModCategory && !modelContentType) continue;
@@ -3242,16 +3572,27 @@ export async function validateModProject(
       let m: RegExpExecArray | null;
       while ((m = regex.exec(file.content)) !== null) {
         const assetPath = m[1].trim();
-        if (!assetPath.startsWith('woa:') && !filePathSet.has(assetPath)) {
-          pushIssue('error', 'BROKEN_SCRIPT_ASSET_REF', 'assets', {
-            file: file.path,
-            object: file.name,
-            property: 'registerAsset',
-            problem: t('validator.brokenScriptAssetProblem', { path: assetPath }),
-            suggestion: t('validator.brokenScriptAssetSuggestion', { path: assetPath }),
-            targetType: 'file',
-            targetRef: file.path,
-          });
+        const scriptAssetRes = resolveAssetUriInProject(assetPath);
+        if (scriptAssetRes.status === 'missing' || scriptAssetRes.status === 'case_mismatch') {
+          pushIssue(
+            'error',
+            scriptAssetRes.status === 'case_mismatch'
+              ? 'CASE_MISMATCH_ASSET_PATH'
+              : 'BROKEN_SCRIPT_ASSET_REF',
+            'assets',
+            {
+              file: file.path,
+              object: file.name,
+              property: 'registerAsset',
+              problem:
+                scriptAssetRes.status === 'case_mismatch'
+                  ? `Script registerAsset("${assetPath}") differs in letter casing from "${scriptAssetRes.actualPath}".`
+                  : t('validator.brokenScriptAssetProblem', { path: assetPath }),
+              suggestion: t('validator.brokenScriptAssetSuggestion', { path: assetPath }),
+              targetType: 'file',
+              targetRef: file.path,
+            }
+          );
         }
       }
     }

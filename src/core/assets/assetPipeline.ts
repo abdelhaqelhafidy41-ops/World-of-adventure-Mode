@@ -20,6 +20,24 @@ import {
 } from '@/src/core/security/importGuard';
 import { t } from '@/src/i18n';
 import {
+  extractGlbAssetDependencies,
+  inspectGlbBinary,
+  isVerifiedBuiltinEngineUri,
+  lookupExactOrCaseMismatch,
+  parseCanonicalAssetUri,
+  type GlbContainerInspectionResult,
+  type ParsedCanonicalAssetUri,
+} from './canonicalAssetUri';
+export {
+  extractGlbAssetDependencies,
+  inspectGlbBinary,
+  isVerifiedBuiltinEngineUri,
+  lookupExactOrCaseMismatch,
+  parseCanonicalAssetUri,
+  type GlbContainerInspectionResult,
+  type ParsedCanonicalAssetUri,
+};
+import {
   ASSET_MOD_CATEGORIES,
   AssetCollisionConfig,
   AssetMaterialConfig,
@@ -1235,6 +1253,171 @@ function disposeParsedObject(object: THREE.Object3D): void {
   });
 }
 
+function extractGltfJsonStatsFallback(gltfJson: Record<string, unknown>): {
+  dimensions: ModelDimensions;
+  triangleEstimate: number;
+  materials: ExtractedMaterialInfo[];
+  meshCount: number;
+} {
+  const meshes = Array.isArray(gltfJson.meshes) ? (gltfJson.meshes as Array<Record<string, unknown>>) : [];
+  const accessors = Array.isArray(gltfJson.accessors)
+    ? (gltfJson.accessors as Array<Record<string, unknown>>)
+    : [];
+  const rawMaterials = Array.isArray(gltfJson.materials)
+    ? (gltfJson.materials as Array<Record<string, unknown>>)
+    : [];
+
+  let triangleEstimate = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (const mesh of meshes) {
+    const prims = Array.isArray(mesh?.primitives)
+      ? (mesh.primitives as Array<Record<string, unknown>>)
+      : [];
+    for (const prim of prims) {
+      const attrs =
+        prim?.attributes && typeof prim.attributes === 'object'
+          ? (prim.attributes as Record<string, unknown>)
+          : undefined;
+      const posIdx = typeof attrs?.POSITION === 'number' ? attrs.POSITION : undefined;
+      const idxAccIdx = typeof prim?.indices === 'number' ? prim.indices : undefined;
+
+      if (idxAccIdx !== undefined && accessors[idxAccIdx]) {
+        const cnt = Number(accessors[idxAccIdx].count ?? 0);
+        if (Number.isFinite(cnt) && cnt > 0) triangleEstimate += Math.round(cnt / 3);
+      } else if (posIdx !== undefined && accessors[posIdx]) {
+        const cnt = Number(accessors[posIdx].count ?? 0);
+        if (Number.isFinite(cnt) && cnt > 0) triangleEstimate += Math.round(cnt / 3);
+      }
+
+      if (posIdx !== undefined && accessors[posIdx]) {
+        const acc = accessors[posIdx];
+        if (Array.isArray(acc.min) && acc.min.length >= 3) {
+          minX = Math.min(minX, Number(acc.min[0]));
+          minY = Math.min(minY, Number(acc.min[1]));
+          minZ = Math.min(minZ, Number(acc.min[2]));
+        }
+        if (Array.isArray(acc.max) && acc.max.length >= 3) {
+          maxX = Math.max(maxX, Number(acc.max[0]));
+          maxY = Math.max(maxY, Number(acc.max[1]));
+          maxZ = Math.max(maxZ, Number(acc.max[2]));
+        }
+      }
+    }
+  }
+
+  const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+  const dimensions: ModelDimensions = hasBounds
+    ? {
+        width: Number(Math.max(0.01, maxX - minX).toFixed(3)),
+        height: Number(Math.max(0.01, maxY - minY).toFixed(3)),
+        depth: Number(Math.max(0.01, maxZ - minZ).toFixed(3)),
+      }
+    : { width: 1, height: 1, depth: 1 };
+
+  const materials: ExtractedMaterialInfo[] = rawMaterials.map((m, idx) => {
+    const pbr =
+      m?.pbrMetallicRoughness && typeof m.pbrMetallicRoughness === 'object'
+        ? (m.pbrMetallicRoughness as Record<string, unknown>)
+        : {};
+    let color = '#64748B';
+    if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length >= 3) {
+      const toHex = (v: unknown) =>
+        Math.max(0, Math.min(255, Math.round(Number(v ?? 0.5) * 255)))
+          .toString(16)
+          .padStart(2, '0');
+      color = `#${toHex(pbr.baseColorFactor[0])}${toHex(pbr.baseColorFactor[1])}${toHex(pbr.baseColorFactor[2])}`;
+    }
+    return {
+      name: typeof m?.name === 'string' && m.name.trim() ? m.name.trim() : `Material_${idx + 1}`,
+      type: 'MeshStandardMaterial',
+      color,
+      roughness: typeof pbr.roughnessFactor === 'number' ? Number(pbr.roughnessFactor.toFixed(2)) : 0.5,
+      metalness: typeof pbr.metallicFactor === 'number' ? Number(pbr.metallicFactor.toFixed(2)) : 0.3,
+      hasTexture: Boolean(pbr.baseColorTexture || m?.normalTexture || m?.emissiveTexture),
+    };
+  });
+
+  return {
+    dimensions,
+    triangleEstimate,
+    materials,
+    meshCount: meshes.length,
+  };
+}
+
+function buildHeadlessSafeGlbClone(buffer: ArrayBuffer): {
+  glbCopy: ArrayBuffer;
+  gltfJson: Record<string, unknown> | null;
+} | null {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength < 20) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, true) !== 0x46546c67) return null;
+  const jsonLen = view.getUint32(12, true);
+  const jsonType = view.getUint32(16, true);
+  if (jsonType !== 0x4e4f534a || 20 + jsonLen > bytes.byteLength) return null;
+  try {
+    const rawJson = new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen)).replace(/\0+$/, '').trim();
+    const gltfJson = safeJsonParse<Record<string, unknown>>(rawJson);
+    const hasExternalImages = Array.isArray(gltfJson.images) && gltfJson.images.length > 0;
+    const hasExternalBuffers =
+      Array.isArray(gltfJson.buffers) &&
+      gltfJson.buffers.some((b) => Boolean((b as { uri?: string })?.uri && !(b as { uri?: string }).uri!.startsWith('data:')));
+    if (hasExternalBuffers) {
+      return { glbCopy: buffer.slice(0), gltfJson };
+    }
+    if (!hasExternalImages) {
+      return { glbCopy: buffer.slice(0), gltfJson };
+    }
+    // Strip texture/image bindings on an ephemeral clone so GLTFLoader measures real BIN geometry without browser DOM image APIs
+    const cloneJson: Record<string, unknown> = { ...gltfJson };
+    delete cloneJson.images;
+    delete cloneJson.textures;
+    delete cloneJson.samplers;
+    if (Array.isArray(cloneJson.materials)) {
+      cloneJson.materials = cloneJson.materials.map((mat) => {
+        if (!mat || typeof mat !== 'object') return mat;
+        const nextMat = { ...(mat as Record<string, unknown>) };
+        delete nextMat.normalTexture;
+        delete nextMat.occlusionTexture;
+        delete nextMat.emissiveTexture;
+        if (nextMat.pbrMetallicRoughness && typeof nextMat.pbrMetallicRoughness === 'object') {
+          const nextPbr = { ...(nextMat.pbrMetallicRoughness as Record<string, unknown>) };
+          delete nextPbr.baseColorTexture;
+          delete nextPbr.metallicRoughnessTexture;
+          nextMat.pbrMetallicRoughness = nextPbr;
+        }
+        return nextMat;
+      });
+    }
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(cloneJson));
+    const pad = (4 - (jsonBytes.length % 4)) % 4;
+    const newJsonChunkLen = jsonBytes.length + pad;
+    const restBytes = bytes.subarray(20 + jsonLen);
+    const outLen = 12 + 8 + newJsonChunkLen + restBytes.length;
+    const out = new ArrayBuffer(outLen);
+    const outView = new DataView(out);
+    const outBytes = new Uint8Array(out);
+    outView.setUint32(0, view.getUint32(0, true), true);
+    outView.setUint32(4, view.getUint32(4, true), true);
+    outView.setUint32(8, outLen, true);
+    outView.setUint32(12, newJsonChunkLen, true);
+    outView.setUint32(16, jsonType, true);
+    outBytes.set(jsonBytes, 20);
+    for (let i = 0; i < pad; i++) outBytes[20 + jsonBytes.length + i] = 0x20;
+    outBytes.set(restBytes, 20 + newJsonChunkLen);
+    return { glbCopy: out, gltfJson };
+  } catch {
+    return null;
+  }
+}
+
 export async function inspect3DBuffer(
   buffer: ArrayBuffer,
   ext: string
@@ -1255,27 +1438,57 @@ export async function inspect3DBuffer(
 
   const loader = new GLTFLoader();
   let parseInput: ArrayBuffer | string;
+  let fallbackJson: Record<string, unknown> | null = null;
+
   if (ext === 'gltf') {
     const rawText = new TextDecoder().decode(buffer);
-    // Strip any prototype-polluting keys from untrusted GLTF JSON
-    parseInput = JSON.stringify(safeJsonParse(rawText));
+    const parsedJson = safeJsonParse<Record<string, unknown>>(rawText);
+    fallbackJson = parsedJson;
+    const hasExternalBuffers =
+      Array.isArray(parsedJson.buffers) &&
+      parsedJson.buffers.some((b) => Boolean((b as { uri?: string })?.uri && !(b as { uri?: string }).uri!.startsWith('data:')));
+    const hasExternalImages = Array.isArray(parsedJson.images) && parsedJson.images.length > 0;
+    if (hasExternalBuffers || (hasExternalImages && typeof window === 'undefined')) {
+      return extractGltfJsonStatsFallback(parsedJson);
+    }
+    parseInput = JSON.stringify(parsedJson);
   } else {
-    parseInput = buffer.slice(0);
+    const prep = buildHeadlessSafeGlbClone(buffer);
+    fallbackJson = prep?.gltfJson ?? null;
+    const hasExternalBuffers =
+      Array.isArray(fallbackJson?.buffers) &&
+      fallbackJson!.buffers.some((b) => Boolean((b as { uri?: string })?.uri && !(b as { uri?: string }).uri!.startsWith('data:')));
+    if (hasExternalBuffers && fallbackJson) {
+      return extractGltfJsonStatsFallback(fallbackJson);
+    }
+    parseInput = prep ? prep.glbCopy : buffer.slice(0);
   }
 
   return await new Promise((resolve, reject) => {
-    loader.parse(
-      parseInput,
-      '',
-      (gltf) => {
-        const stats = extractModelStats(gltf.scene);
-        disposeParsedObject(gltf.scene);
-        resolve(stats);
-      },
-      (err) => {
-        reject(err instanceof Error ? err : new Error(t('core.assetParseFailed')));
+    try {
+      loader.parse(
+        parseInput,
+        '',
+        (gltf) => {
+          const stats = extractModelStats(gltf.scene);
+          disposeParsedObject(gltf.scene);
+          resolve(stats);
+        },
+        (err) => {
+          if (fallbackJson) {
+            resolve(extractGltfJsonStatsFallback(fallbackJson));
+            return;
+          }
+          reject(err instanceof Error ? err : new Error(t('core.assetParseFailed')));
+        }
+      );
+    } catch (err) {
+      if (fallbackJson) {
+        resolve(extractGltfJsonStatsFallback(fallbackJson));
+        return;
       }
-    );
+      reject(err instanceof Error ? err : new Error(t('core.assetParseFailed')));
+    }
   });
 }
 
@@ -1631,10 +1844,20 @@ export async function importLocalAssetFile(
     triangleEstimate = stats.triangleEstimate;
     extractedMaterials = stats.materials;
     meshCount = stats.meshCount;
+    const baseDir = targetPath.split('/').slice(0, -1).join('/');
     if (spec.ext === 'gltf') {
-      const baseDir = targetPath.split('/').slice(0, -1).join('/');
       dependencies = extractGltfAssetDependencies(
         new TextDecoder().decode(safeBuffer),
+        baseDir,
+        new Set(existingPaths)
+      );
+    } else if (spec.ext === 'glb') {
+      const glbCheck = inspectGlbBinary(safeBuffer, targetPath);
+      if (!glbCheck.valid) {
+        throw new Error(glbCheck.errors[0] || `Invalid GLB container "${targetPath}".`);
+      }
+      dependencies = extractGlbAssetDependencies(
+        safeBuffer,
         baseDir,
         new Set(existingPaths)
       );

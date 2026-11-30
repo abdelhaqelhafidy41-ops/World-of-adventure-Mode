@@ -6,6 +6,12 @@ import {
   parseSchemaVersionNumber,
   type CanonicalContentType,
 } from '@/src/core/api/woaModApiSpec';
+import {
+  inspectGlbBinary,
+  lookupExactOrCaseMismatch,
+  normalizeRelativeAssetPath,
+  parseCanonicalAssetUri,
+} from '@/src/core/assets/canonicalAssetUri';
 import type {
   ModContentDatabase,
   WorldSpawnContentKind,
@@ -86,6 +92,15 @@ export interface RuntimeLoadedModSession {
   loadedAt: string;
   registeredIds: string[];
   categoriesLoaded: Record<string, number>;
+}
+
+export interface ResolvedModAsset {
+  rawUri: string;
+  modId: string;
+  packagePath: string;
+  isBuiltin: boolean;
+  byteLength: number;
+  data?: Uint8Array;
 }
 
 export interface RuntimeModLoadResult {
@@ -1062,12 +1077,14 @@ export class WoamodRuntimeRegistry {
   private readonly modIdsByMod = new Map<string, Set<string>>();
   private readonly modVersions = new Map<string, string>();
   private readonly loadedMods = new Map<string, RuntimeLoadedModSession>();
+  private readonly modAssetsByMod = new Map<string, Map<string, Uint8Array>>();
 
   clear(): void {
     this.recordsById.clear();
     this.modIdsByMod.clear();
     this.modVersions.clear();
     this.loadedMods.clear();
+    this.modAssetsByMod.clear();
   }
 
   getRegisteredIds(): string[] {
@@ -1165,6 +1182,86 @@ export class WoamodRuntimeRegistry {
     this.modIdsByMod.delete(modId);
     this.modVersions.delete(modId);
     this.loadedMods.delete(modId);
+    this.modAssetsByMod.delete(modId);
+  }
+
+  resolveModAsset(rawUri: string, defaultModId?: string): ResolvedModAsset {
+    const parsed = parseCanonicalAssetUri(rawUri, defaultModId);
+    if (parsed.isVerifiedBuiltin) {
+      return {
+        rawUri,
+        modId: defaultModId ?? '',
+        packagePath: parsed.packageRelativePath,
+        isBuiltin: true,
+        byteLength: 0,
+      };
+    }
+    if (parsed.isExternalOrUnsafe) {
+      throw new Error(
+        `[ MISSING_MOD_ASSET ] Invalid asset URI "${rawUri}": ${parsed.unsafeReason ?? 'disallowed path'}`
+      );
+    }
+
+    const candidates = Array.from(
+      new Set(
+        [
+          parsed.packageRelativePath,
+          parsed.workspaceRelativePath,
+          ...parsed.alternatePackagePaths,
+          ...parsed.alternateWorkspacePaths,
+        ].filter(Boolean)
+      )
+    );
+
+    const targetModId = parsed.modNamespace ?? defaultModId;
+    const modIdsToSearch = targetModId
+      ? [targetModId]
+      : Array.from(this.modAssetsByMod.keys()).sort();
+
+    let caseMismatchFound: { requestedPath: string; actualPath: string } | null = null;
+
+    for (const candidateModId of modIdsToSearch) {
+      const assetMap = this.modAssetsByMod.get(candidateModId);
+      if (!assetMap) continue;
+      const knownPaths = new Set(assetMap.keys());
+      const knownLower = new Map<string, string>();
+      for (const p of knownPaths) knownLower.set(p.toLowerCase(), p);
+      const lookup = lookupExactOrCaseMismatch(candidates, knownPaths, knownLower);
+      if (lookup.status === 'exact') {
+        const data = assetMap.get(lookup.path);
+        if (!data || data.byteLength === 0) {
+          throw new Error(
+            `[ EMPTY_PACKAGED_ASSET ] Packaged asset "${lookup.path}" in mod "${candidateModId}" is empty (0 bytes).`
+          );
+        }
+        return {
+          rawUri,
+          modId: candidateModId,
+          packagePath: lookup.path,
+          isBuiltin: false,
+          byteLength: data.byteLength,
+          data,
+        };
+      }
+      if (lookup.status === 'case_mismatch' && !caseMismatchFound) {
+        caseMismatchFound = lookup;
+      }
+    }
+
+    if (caseMismatchFound) {
+      throw new Error(
+        `[ CASE_MISMATCH_ASSET_PATH ] Missing asset "${rawUri}" (expected "${caseMismatchFound.requestedPath}", found "${caseMismatchFound.actualPath}" with different casing).`
+      );
+    }
+
+    throw new Error(
+      `[ MISSING_MOD_ASSET ] Missing asset "${rawUri}" (expected package path "${parsed.packageRelativePath || parsed.trimmed}")${targetModId ? ` in mod "${targetModId}"` : ''}.`
+    );
+  }
+
+  loadModAssetBytes(rawUri: string, defaultModId?: string): Uint8Array {
+    const resolved = this.resolveModAsset(rawUri, defaultModId);
+    return resolved.data ?? new Uint8Array(0);
   }
 
   async reloadArchive(
@@ -1205,8 +1302,12 @@ export class WoamodRuntimeRegistry {
     const zipPaths = new Set(
       Object.values(zip.files)
         .filter((f) => !f.dir)
-        .map((f) => f.name.replace(/\\/g, '/').replace(/^\/+/, ''))
+        .map((f) => f.name.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/$/, ''))
     );
+    const zipPathsLower = new Map<string, string>();
+    for (const zp of zipPaths) {
+      zipPathsLower.set(zp.toLowerCase(), zp);
+    }
 
     // 1. Parse & validate mod.json
     const manifestFile = zip.file('mod.json') ?? zip.file('mod.manifest.json');
@@ -1525,6 +1626,30 @@ export class WoamodRuntimeRegistry {
             }
           }
         }
+        if (category === 'prefabs') {
+          if (Array.isArray(rec.textures)) {
+            for (const tp of rec.textures) {
+              const s = nonEmptyString(tp);
+              if (s) assetRefsToVerify.push({ file: filePath, category, id: entryId, ref: s });
+            }
+          }
+          if (Array.isArray(rec.nodes)) {
+            for (const rawNode of rec.nodes) {
+              const n = asRecord(rawNode);
+              const mp = nonEmptyString(n?.modelPath);
+              if (mp) assetRefsToVerify.push({ file: filePath, category, id: entryId, ref: mp });
+              const tp = nonEmptyString(n?.texturePath);
+              if (tp) assetRefsToVerify.push({ file: filePath, category, id: entryId, ref: tp });
+            }
+          }
+          const refsObj = asRecord(rec.references);
+          if (refsObj && Array.isArray(refsObj.assetPaths)) {
+            for (const ap of refsObj.assetPaths) {
+              const s = nonEmptyString(ap);
+              if (s) assetRefsToVerify.push({ file: filePath, category, id: entryId, ref: s });
+            }
+          }
+        }
       });
 
       const mergedCategoryEntries = [...(entriesByCategory[category] ?? []), ...normalizedList].sort(
@@ -1554,31 +1679,254 @@ export class WoamodRuntimeRegistry {
       }
     }
 
-    // 5. Verify packaged assets (non-woa: paths must exist in ZIP and be non-empty)
+    // 5. Verify packaged assets strictly (canonical URIs, case-sensitive ZIP paths, non-empty, GLB/GLTF integrity & external deps)
+    const packagedAssetBytes = new Map<string, Uint8Array>();
+    const brokenPackagedAssets = new Set<string>();
+    const inspectedModels = new Set<string>();
+
+    const loadArchiveAssetBytes = async (path: string): Promise<Uint8Array | null> => {
+      if (packagedAssetBytes.has(path)) return packagedAssetBytes.get(path)!;
+      const zf = zip.file(path);
+      if (!zf) return null;
+      const bytes = await zf.async('uint8array');
+      packagedAssetBytes.set(path, bytes);
+      return bytes;
+    };
+
+    const inspectPackagedModel = async (
+      modelPath: string,
+      sourceFile: string,
+      category: string,
+      entryId: string
+    ) => {
+      if (inspectedModels.has(modelPath)) return;
+      inspectedModels.add(modelPath);
+      const lower = modelPath.toLowerCase();
+      const bytes = await loadArchiveAssetBytes(modelPath);
+      if (!bytes || bytes.byteLength === 0) return;
+
+      if (lower.endsWith('.glb')) {
+        const glbInspect = inspectGlbBinary(bytes, modelPath);
+        if (!glbInspect.valid) {
+          brokenPackagedAssets.add(modelPath);
+          errors.push({
+            file: sourceFile,
+            category,
+            entryId,
+            code: 'CORRUPT_GLB_ASSET',
+            message: `Corrupt GLB '${modelPath}' referenced by '${entryId}': ${glbInspect.errors.join(' ')}`,
+          });
+          return;
+        }
+        const baseDir = modelPath.includes('/') ? modelPath.split('/').slice(0, -1).join('/') : '';
+        for (const bufUri of glbInspect.externalBufferUris) {
+          const target = normalizeRelativeAssetPath(baseDir, bufUri);
+          const lk = lookupExactOrCaseMismatch([target], zipPaths, zipPathsLower);
+          if (lk.status === 'case_mismatch') {
+            brokenPackagedAssets.add(modelPath);
+            errors.push({
+              file: sourceFile,
+              category,
+              entryId,
+              code: 'CASE_MISMATCH_ASSET_PATH',
+              message: `GLB '${modelPath}' buffer '${bufUri}' differs in letter casing from packaged '${lk.actualPath}'`,
+            });
+          } else if (lk.status === 'missing') {
+            brokenPackagedAssets.add(modelPath);
+            errors.push({
+              file: sourceFile,
+              category,
+              entryId,
+              code: 'MISSING_PACKAGED_ASSET',
+              message: `[ MISSING_MOD_ASSET ] GLB '${modelPath}' references missing external buffer '${target}'`,
+            });
+          }
+        }
+        for (const imgUri of glbInspect.externalImageUris) {
+          const direct = normalizeRelativeAssetPath(baseDir, imgUri);
+          const fallback = `assets/textures/${imgUri.split('/').pop()}`;
+          const lk = lookupExactOrCaseMismatch([direct, fallback], zipPaths, zipPathsLower);
+          if (lk.status === 'case_mismatch') {
+            brokenPackagedAssets.add(modelPath);
+            errors.push({
+              file: sourceFile,
+              category,
+              entryId,
+              code: 'CASE_MISMATCH_ASSET_PATH',
+              message: `GLB '${modelPath}' texture '${imgUri}' differs in letter casing from packaged '${lk.actualPath}'`,
+            });
+          } else if (lk.status === 'missing') {
+            brokenPackagedAssets.add(modelPath);
+            errors.push({
+              file: sourceFile,
+              category,
+              entryId,
+              code: 'MISSING_PACKAGED_ASSET',
+              message: `[ MISSING_MOD_ASSET ] GLB '${modelPath}' references missing external texture '${direct}'`,
+            });
+          } else {
+            const texBytes = await loadArchiveAssetBytes(lk.path);
+            if (!texBytes || texBytes.byteLength === 0) {
+              brokenPackagedAssets.add(modelPath);
+              errors.push({
+                file: sourceFile,
+                category,
+                entryId,
+                code: 'EMPTY_PACKAGED_ASSET',
+                message: `GLB '${modelPath}' external texture '${lk.path}' is empty (0 bytes)`,
+              });
+            }
+          }
+        }
+      } else if (lower.endsWith('.gltf')) {
+        try {
+          const gltfJson = JSON.parse(new TextDecoder().decode(bytes)) as {
+            asset?: { version?: string };
+            meshes?: unknown[];
+            buffers?: Array<{ uri?: string }>;
+            images?: Array<{ uri?: string }>;
+          };
+          if (!gltfJson.asset?.version || !Array.isArray(gltfJson.meshes) || gltfJson.meshes.length === 0) {
+            brokenPackagedAssets.add(modelPath);
+            errors.push({
+              file: sourceFile,
+              category,
+              entryId,
+              code: 'CORRUPT_GLTF_ASSET',
+              message: `Invalid glTF '${modelPath}' referenced by '${entryId}' (missing asset.version or meshes)`,
+            });
+            return;
+          }
+          const baseDir = modelPath.includes('/') ? modelPath.split('/').slice(0, -1).join('/') : '';
+          for (const b of gltfJson.buffers ?? []) {
+            if (b.uri && !b.uri.startsWith('data:')) {
+              const target = normalizeRelativeAssetPath(baseDir, b.uri);
+              const lk = lookupExactOrCaseMismatch([target], zipPaths, zipPathsLower);
+              if (lk.status !== 'exact') {
+                brokenPackagedAssets.add(modelPath);
+                errors.push({
+                  file: sourceFile,
+                  category,
+                  entryId,
+                  code: lk.status === 'case_mismatch' ? 'CASE_MISMATCH_ASSET_PATH' : 'MISSING_PACKAGED_ASSET',
+                  message: `glTF '${modelPath}' references ${lk.status === 'case_mismatch' ? `case-mismatched` : `missing`} buffer '${target}'`,
+                });
+              }
+            }
+          }
+          for (const img of gltfJson.images ?? []) {
+            if (img.uri && !img.uri.startsWith('data:')) {
+              const direct = normalizeRelativeAssetPath(baseDir, img.uri);
+              const fallback = `assets/textures/${img.uri.split('/').pop()}`;
+              const lk = lookupExactOrCaseMismatch([direct, fallback], zipPaths, zipPathsLower);
+              if (lk.status !== 'exact') {
+                brokenPackagedAssets.add(modelPath);
+                errors.push({
+                  file: sourceFile,
+                  category,
+                  entryId,
+                  code: lk.status === 'case_mismatch' ? 'CASE_MISMATCH_ASSET_PATH' : 'MISSING_PACKAGED_ASSET',
+                  message: `glTF '${modelPath}' references ${lk.status === 'case_mismatch' ? `case-mismatched` : `missing`} texture '${direct}'`,
+                });
+              }
+            }
+          }
+        } catch (err) {
+          brokenPackagedAssets.add(modelPath);
+          errors.push({
+            file: sourceFile,
+            category,
+            entryId,
+            code: 'CORRUPT_GLTF_ASSET',
+            message: `Malformed glTF JSON in '${modelPath}': ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+    };
+
     for (const refItem of assetRefsToVerify) {
-      const normRef = normalizeCanonicalAudioPath(refItem.ref);
-      if (!normRef || normRef.startsWith('woa:')) continue;
-      if (!zipPaths.has(normRef) && !zipPaths.has(refItem.ref)) {
+      if (refItem.category === 'weapons' && entityIdsInArchive.has(refItem.ref)) {
+        const target = seenIdsInArchive.get(refItem.ref);
+        if (target?.category === 'sounds') continue;
+      }
+      const parsedUri = parseCanonicalAssetUri(refItem.ref, modId);
+      if (parsedUri.isVerifiedBuiltin) continue;
+      if (parsedUri.isExternalOrUnsafe) {
+        errors.push({
+          file: refItem.file,
+          category: refItem.category,
+          entryId: refItem.id,
+          code: 'UNSAFE_ASSET_URI',
+          message:
+            parsedUri.unsafeReason ??
+            `${refItem.category} '${refItem.id}' in ${refItem.file} references unsafe/external asset '${refItem.ref}'`,
+        });
+        continue;
+      }
+
+      const candidates = Array.from(
+        new Set(
+          [
+            parsedUri.packageRelativePath,
+            parsedUri.workspaceRelativePath,
+            ...parsedUri.alternatePackagePaths,
+            ...parsedUri.alternateWorkspacePaths,
+          ].filter(Boolean)
+        )
+      );
+      const lookup = lookupExactOrCaseMismatch(candidates, zipPaths, zipPathsLower);
+      if (lookup.status === 'case_mismatch') {
+        errors.push({
+          file: refItem.file,
+          category: refItem.category,
+          entryId: refItem.id,
+          code: 'CASE_MISMATCH_ASSET_PATH',
+          message: `[ CASE_MISMATCH_ASSET_PATH ] ${refItem.category} '${refItem.id}' in ${refItem.file} references '${refItem.ref}' which differs in letter casing from packaged '${lookup.actualPath}'`,
+        });
+        continue;
+      }
+      if (lookup.status === 'missing') {
         errors.push({
           file: refItem.file,
           category: refItem.category,
           entryId: refItem.id,
           code: 'MISSING_PACKAGED_ASSET',
-          message: `${refItem.category} '${refItem.id}' in ${refItem.file} references missing archive asset '${refItem.ref}'`,
+          message: `[ MISSING_MOD_ASSET ] Missing asset "${refItem.ref}" (expected package path "${parsedUri.packageRelativePath || refItem.ref}") referenced by "${refItem.id}" in ${refItem.file}`,
         });
-      } else {
-        const zf = zip.file(normRef) ?? zip.file(refItem.ref);
-        if (zf) {
-          const bytes = await zf.async('uint8array');
-          if (bytes.byteLength === 0) {
-            errors.push({
-              file: refItem.file,
-              category: refItem.category,
-              entryId: refItem.id,
-              code: 'EMPTY_PACKAGED_ASSET',
-              message: `Asset '${normRef}' referenced by '${refItem.id}' is empty (0 bytes)`,
-            });
-          }
+        continue;
+      }
+
+      const bytes = await loadArchiveAssetBytes(lookup.path);
+      if (!bytes || bytes.byteLength === 0) {
+        brokenPackagedAssets.add(lookup.path);
+        errors.push({
+          file: refItem.file,
+          category: refItem.category,
+          entryId: refItem.id,
+          code: 'EMPTY_PACKAGED_ASSET',
+          message: `Asset '${lookup.path}' referenced by '${refItem.id}' is empty (0 bytes)`,
+        });
+        continue;
+      }
+
+      await inspectPackagedModel(lookup.path, refItem.file, refItem.category, refItem.id);
+    }
+
+    // Load all remaining packaged assets into memory cache for runtime resolution
+    for (const zp of zipPaths) {
+      if (zp.startsWith('assets/')) {
+        const bytes = await loadArchiveAssetBytes(zp);
+        if (bytes && bytes.byteLength === 0) {
+          brokenPackagedAssets.add(zp);
+          errors.push({
+            file: zp,
+            category: 'assets',
+            entryId: zp,
+            code: 'EMPTY_PACKAGED_ASSET',
+            message: `Packaged asset '${zp}' is empty (0 bytes)`,
+          });
+        } else if (bytes && (zp.toLowerCase().endsWith('.glb') || zp.toLowerCase().endsWith('.gltf'))) {
+          await inspectPackagedModel(zp, zp, 'assets', zp);
         }
       }
     }
@@ -1694,9 +2042,49 @@ export class WoamodRuntimeRegistry {
     }
 
     for (const sp of entriesByCategory.spawns ?? []) {
-      const sid = nonEmptyString(sp.id);
+      const sid = nonEmptyString(sp.id) || nonEmptyString(sp.spawnId);
       const targetId = nonEmptyString(sp.contentId) || nonEmptyString(sp.entityId);
       checkCrossRef(CANONICAL_DATA_FILE_MAP.spawns, 'spawns', sid, 'entityId', targetId);
+      const targetEntity = seenIdsInArchive.get(targetId);
+      if (targetEntity) {
+        const entityModel = nonEmptyString(targetEntity.data.model);
+        const entityIcon =
+          nonEmptyString(targetEntity.data.icon) || nonEmptyString(targetEntity.data.iconPath);
+        const entityVisual =
+          entityModel || (targetEntity.category === 'items' ? entityIcon : '');
+        if (!entityVisual) {
+          errors.push({
+            file: CANONICAL_DATA_FILE_MAP.spawns,
+            category: 'spawns',
+            entryId: sid,
+            code: 'MISSING_SPAWN_MODEL_ASSET',
+            message: `[ MISSING_SPAWN_MODEL_ASSET ] Spawn '${sid}' targets ${targetEntity.category} '${targetId}' which has no 'model' asset defined.`,
+          });
+        } else {
+          const parsedModelUri = parseCanonicalAssetUri(entityVisual, modId);
+          if (!parsedModelUri.isVerifiedBuiltin) {
+            const lookup = lookupExactOrCaseMismatch(
+              [
+                parsedModelUri.packageRelativePath,
+                parsedModelUri.workspaceRelativePath,
+                ...parsedModelUri.alternatePackagePaths,
+                ...parsedModelUri.alternateWorkspacePaths,
+              ],
+              zipPaths,
+              zipPathsLower
+            );
+            if (lookup.status !== 'exact' || brokenPackagedAssets.has(lookup.path)) {
+              errors.push({
+                file: CANONICAL_DATA_FILE_MAP.spawns,
+                category: 'spawns',
+                entryId: sid,
+                code: 'MISSING_SPAWN_MODEL_ASSET',
+                message: `[ MISSING_SPAWN_MODEL_ASSET ] Spawn '${sid}' targets '${targetId}' whose model '${entityVisual}' cannot be resolved or is invalid in the mod archive.`,
+              });
+            }
+          }
+        }
+      }
     }
 
     for (const dlg of entriesByCategory.dialogs ?? []) {
@@ -1751,16 +2139,23 @@ export class WoamodRuntimeRegistry {
     }
 
     const sortedRecords = [...pendingRecords].sort((a, b) => a.id.localeCompare(b.id));
+    const assetFingerprints = Array.from(packagedAssetBytes.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, bytes]) => ({ path, byteLength: bytes.byteLength }));
     const archiveDigest = computeSimpleStringHash(
       canonicalStableStringify({
         modId,
         version,
         records: sortedRecords.map((r) => ({ id: r.id, category: r.category, fingerprint: r.fingerprint })),
+        assets: assetFingerprints,
       })
     );
 
     const existingSession = this.loadedMods.get(modId);
     if (existingSession && !options?.forceReload && existingSession.digest === archiveDigest) {
+      if (modId && !this.modAssetsByMod.has(modId)) {
+        this.modAssetsByMod.set(modId, packagedAssetBytes);
+      }
       return {
         valid: true,
         modId,
@@ -1792,6 +2187,7 @@ export class WoamodRuntimeRegistry {
     if (modId) {
       this.modIdsByMod.set(modId, ownedSet);
       this.modVersions.set(modId, version);
+      this.modAssetsByMod.set(modId, packagedAssetBytes);
       this.loadedMods.set(modId, {
         modId,
         modName,

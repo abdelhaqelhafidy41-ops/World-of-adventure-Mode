@@ -26,6 +26,7 @@ const result = spawnSync(
     'tests/crossPlatform.test.ts',
     'tests/losslessPreservation.test.ts',
     'tests/canonicalWoamodSchema.test.ts',
+    'tests/assetPipeline.test.ts',
     ...process.argv.slice(2),
   ],
   {

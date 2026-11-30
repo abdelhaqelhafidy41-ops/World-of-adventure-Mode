@@ -107,19 +107,25 @@ export function resolveGameVersionConfig(options = {}) {
   let currentGameVersion = null;
   let source = '';
 
+  const isTagRef =
+    typeof env.GITHUB_REF === 'string' && env.GITHUB_REF.startsWith('refs/tags/');
+
   const candidateChecks = [
     { raw: options.gameVersion, src: 'cli:game-version', strict: true },
-    { raw: env.WOA_GAME_VERSION, src: 'env:WOA_GAME_VERSION', strict: true },
-    { raw: env.VITE_WOA_GAME_VERSION, src: 'env:VITE_WOA_GAME_VERSION', strict: true },
-    { raw: env.WOA_CURRENT_GAME_VERSION, src: 'env:WOA_CURRENT_GAME_VERSION', strict: true },
+    { raw: env.INPUT_GAME_VERSION, src: 'env:INPUT_GAME_VERSION', strict: true },
     { raw: options.tag, src: 'git-tag', strict: true },
     { raw: env.WOA_GAME_TAG, src: 'git-tag', strict: true },
     {
-      raw:
-        typeof env.GITHUB_REF === 'string' && env.GITHUB_REF.startsWith('refs/tags/')
-          ? env.GITHUB_REF_NAME || env.GITHUB_REF
-          : undefined,
+      raw: isTagRef ? env.GITHUB_REF_NAME || env.GITHUB_REF : undefined,
       src: 'git-tag',
+      strict: true,
+    },
+    { raw: env.WOA_GAME_VERSION, src: 'env:WOA_GAME_VERSION', strict: true },
+    { raw: env.VITE_WOA_GAME_VERSION, src: 'env:VITE_WOA_GAME_VERSION', strict: true },
+    { raw: env.WOA_CURRENT_GAME_VERSION, src: 'env:WOA_CURRENT_GAME_VERSION', strict: true },
+    {
+      raw: !isTagRef ? env.VAR_WOA_GAME_VERSION : undefined,
+      src: 'env:VAR_WOA_GAME_VERSION',
       strict: true,
     },
   ];
@@ -129,7 +135,7 @@ export function resolveGameVersionConfig(options = {}) {
       const normalized = normalizeGameVersionTag(item.raw);
       if (!normalized) {
         throw new Error(
-          `Invalid World of Adventure game version "${item.raw}" from ${item.src}. Expected SemVer such as 1.1.28 or tag v1.1.28.`
+          `Invalid World of Adventure game version "${item.raw}" from ${item.src}. Expected SemVer such as 1.1.3 or tag v1.1.3.`
         );
       }
       currentGameVersion = normalized;
@@ -183,12 +189,13 @@ export function resolveGameVersionConfig(options = {}) {
 
   if (!currentGameVersion) {
     throw new Error(
-      'Release/build requires a valid World of Adventure game version via WOA_GAME_VERSION (or Git tag such as v1.1.28). No hardcoded production fallback is allowed.'
+      'Release/build requires a valid World of Adventure game version via WOA_GAME_VERSION (or Git tag such as v1.1.3). No hardcoded production fallback is allowed.'
     );
   }
 
   const rawMinCandidate =
     options.minSupportedGameVersion ||
+    env.INPUT_MIN_GAME_VERSION ||
     env.WOA_MIN_SUPPORTED_GAME_VERSION ||
     env.VITE_WOA_MIN_SUPPORTED_GAME_VERSION ||
     (!releaseMode

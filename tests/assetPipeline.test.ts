@@ -39,6 +39,7 @@ import {
   createModProject,
   createStarterSampleProject,
 } from '../src/core/project/modScaffolder';
+import { CURRENT_GAME_VERSION } from '../src/core/api/woaModApiSpec';
 import {
   parseAndValidateWoamodArchive,
   WoamodRuntimeRegistry,
@@ -146,7 +147,7 @@ function makeBaseMod(modId = 'com.test.assets_suite', name = 'Asset Pipeline Sui
     version: '1.0.0',
     author: 'AssetTester',
     description: 'Clean blank test mod for canonical asset packaging verification.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Entities', 'Weapons', 'Audio'],
     templateId: 'blank',
   });

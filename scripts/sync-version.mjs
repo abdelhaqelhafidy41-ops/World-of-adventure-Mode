@@ -29,10 +29,13 @@ const gameMetaPathArg =
   readFlagValue('--game-metadata') || process.env.WOA_GAME_RELEASE_METADATA;
 const gameVerArg =
   readFlagValue('--game-version') ||
+  process.env.INPUT_GAME_VERSION ||
   process.env.WOA_GAME_VERSION ||
   process.env.WOA_CURRENT_GAME_VERSION;
 const minGameVerArg =
-  readFlagValue('--min-game-version') || process.env.WOA_MIN_SUPPORTED_GAME_VERSION;
+  readFlagValue('--min-game-version') ||
+  process.env.INPUT_MIN_GAME_VERSION ||
+  process.env.WOA_MIN_SUPPORTED_GAME_VERSION;
 const modApiVerArg =
   readFlagValue('--mod-api-version') || process.env.WOA_MOD_API_VERSION;
 

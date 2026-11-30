@@ -137,6 +137,42 @@ export default defineConfig(({mode}) => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          if (fs.existsSync(distDir)) {
+            const versionJsonPath = path.resolve(__dirname, 'version.json');
+            const rootMeta = fs.existsSync(versionJsonPath)
+              ? JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'))
+              : {};
+            const compatMeta = rootMeta.gameCompatibility ?? {};
+            const distVersionPayload = {
+              version: rootMeta.version ?? '1.0.0',
+              versionCode: rootMeta.versionCode ?? 10000,
+              appName: rootMeta.appName ?? 'World of Adventure Mod Creator',
+              shortName: rootMeta.shortName ?? 'WoA Modder',
+              appId: rootMeta.appId ?? 'com.woa.modcreator',
+              gameVersion: gameVersionConfig.currentGameVersion,
+              currentGameVersion: gameVersionConfig.currentGameVersion,
+              minimumSupportedGameVersion: gameVersionConfig.minSupportedGameVersion,
+              minSupportedGameVersion: gameVersionConfig.minSupportedGameVersion,
+              gameVersionSource: gameVersionConfig.source,
+              modApiVersion: compatMeta.modApiVersion ?? 1,
+              maximumSupportedModApiVersion:
+                compatMeta.maximumSupportedModApiVersion ?? compatMeta.modApiVersion ?? 1,
+              contentSchemaVersion: compatMeta.contentSchemaVersion ?? 2,
+              packageFormatVersion: compatMeta.packageFormatVersion ?? 2,
+              builtAt: buildTimestamp,
+              gameCompatibility: {
+                ...compatMeta,
+                currentGameVersion: gameVersionConfig.currentGameVersion,
+                minSupportedGameVersion: gameVersionConfig.minSupportedGameVersion,
+                minimumSupportedGameVersion: gameVersionConfig.minSupportedGameVersion,
+              },
+            };
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              `${JSON.stringify(distVersionPayload, null, 2)}\n`,
+              'utf8'
+            );
+          }
         },
       },
     ],

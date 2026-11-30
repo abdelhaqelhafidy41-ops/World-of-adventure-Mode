@@ -33,6 +33,7 @@ import {
 import { createPrefabFromAsset } from '../src/core/prefab/prefabService';
 import { getAssetBlobRecord, listProjects, saveProject } from '../src/core/storage/modRepository';
 import { validateModProject } from '../src/core/validation/modValidator';
+import { CURRENT_GAME_VERSION } from '../src/core/api/woaModApiSpec';
 import type { ModAsset, ModFileNode, SceneEditorState, SceneHierarchyNode } from '../src/types/mod';
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -155,7 +156,7 @@ test('Final Acceptance Lossless Round-Trip: 3D sceneState PBR + node textures, p
     author: 'Forge QA',
     description: 'Comprehensive generic mod package for lossless verification.',
     descriptionAr: 'حزمة تعديل شاملة لاختبار الحفظ الكامل.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons', 'Items', 'Entities', 'Quests', 'Audio'],
   });
 
@@ -590,7 +591,7 @@ test('Validation Gate blocks export on broken asset refs, OS path leaks, and tam
     version: '1.0.0',
     author: 'QA',
     description: 'Verifies export blockers.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons'],
   });
 
@@ -661,7 +662,7 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
     author: 'AdventureForge QA',
     description: 'Verifies canonical semantic contentType, .woa3d ownership, and active-only data packaging.',
     descriptionAr: 'التحقق من التصنيفات الدلالية القياسية وتغليف الحزمة.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons', 'Entities', 'Items', 'Quests', 'Audio'],
   });
 

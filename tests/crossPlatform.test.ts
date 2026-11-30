@@ -455,8 +455,8 @@ test('importModFromFile rejects .woamod archives containing scripts/main.ts, arb
   await assert.rejects(() => importModFromFile(disguisedFile), /Security violation|Blocked/i);
 });
 
-test('validateSupportedGameVersion enforces SemVer >= 1.1.24 against resolved CURRENT_GAME_VERSION', () => {
-  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
+test('validateSupportedGameVersion enforces SemVer >= MIN_SUPPORTED_GAME_VERSION (1.1.3) against resolved CURRENT_GAME_VERSION', () => {
+  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.3');
   assert.ok(compareGameVersions(CURRENT_GAME_VERSION, MIN_SUPPORTED_GAME_VERSION) >= 0);
   assert.equal(DEFAULT_GAME_VERSION, CURRENT_GAME_VERSION);
   assert.equal(APP_VERSION, '1.0.0');
@@ -465,13 +465,20 @@ test('validateSupportedGameVersion enforces SemVer >= 1.1.24 against resolved CU
   for (const validVer of [
     MIN_SUPPORTED_GAME_VERSION,
     ` ${MIN_SUPPORTED_GAME_VERSION} `,
-    '1.1.25',
     CURRENT_GAME_VERSION,
-    `${CURRENT_GAME_VERSION}-preview`,
   ]) {
     const res = validateSupportedGameVersion(validVer);
     assert.equal(res.valid, true, `Expected ${validVer} to be valid`);
   }
+
+  const currentPreviewRes = validateSupportedGameVersion(`${CURRENT_GAME_VERSION}-preview`);
+  if (compareGameVersions(`${CURRENT_GAME_VERSION}-preview`, MIN_SUPPORTED_GAME_VERSION) >= 0) {
+    assert.equal(currentPreviewRes.valid, true, `Expected ${CURRENT_GAME_VERSION}-preview to be valid`);
+  } else {
+    assert.equal(currentPreviewRes.valid, false);
+    assert.equal(currentPreviewRes.code, 'below_minimum');
+  }
+  assert.equal(validateSupportedGameVersion('1.1.4-preview', '1.1.3', '1.1.4').valid, true);
 
   const futureCandidates = [
     incrementPatchVersion(CURRENT_GAME_VERSION),
@@ -484,27 +491,36 @@ test('validateSupportedGameVersion enforces SemVer >= 1.1.24 against resolved CU
     assert.equal(res.code, 'above_current');
   }
 
-  for (const lowVer of ['1.1.23', '1.1.22', '1.1.0', '1.0.0', '0.9.9', '0.9.0']) {
+  for (const lowVer of ['1.1.2', '1.1.0', '1.0.0', '0.9.9', '0.9.0']) {
     const res = validateSupportedGameVersion(lowVer);
     assert.equal(res.valid, false, `Expected ${lowVer} to be rejected`);
     assert.equal(res.code, 'below_minimum');
-    assert.equal(res.error, 'Game version must be 1.1.24 or higher.');
+    assert.equal(res.error, `Game version must be ${MIN_SUPPORTED_GAME_VERSION} or higher.`);
   }
 
   for (const badVer of ['', '   ', 'abc', '1.1', '1.9.x (Current)', '1.8.x (Stable)', '2.0-preview']) {
     const res = validateSupportedGameVersion(badVer);
     assert.equal(res.valid, false, `Expected "${badVer}" to be rejected`);
-    assert.equal(res.error, 'Enter a valid game version, for example 1.1.24.');
+    assert.equal(res.error, `Enter a valid game version, for example ${MIN_SUPPORTED_GAME_VERSION}.`);
   }
 
   assert.equal(en['createMod.gameVersionLabel'], 'Game Version');
-  assert.equal(en['createMod.gameVersionPlaceholder'], 'Enter game version (minimum 1.1.24)');
-  assert.equal(en['createMod.errGameVersionMin'], 'Game version must be 1.1.24 or higher.');
-  assert.equal(en['createMod.errGameVersionFormat'], 'Enter a valid game version, for example 1.1.24.');
+  assert.equal(
+    en['createMod.gameVersionPlaceholder'],
+    `Enter game version (minimum ${MIN_SUPPORTED_GAME_VERSION})`
+  );
+  assert.equal(
+    en['createMod.errGameVersionMin'],
+    `Game version must be ${MIN_SUPPORTED_GAME_VERSION} or higher.`
+  );
+  assert.equal(
+    en['createMod.errGameVersionFormat'],
+    `Enter a valid game version, for example ${MIN_SUPPORTED_GAME_VERSION}.`
+  );
 });
 
 test('createModProject preserves exact trimmed supportedGameVersion without legacy defaults', async () => {
-  for (const enteredVersion of [MIN_SUPPORTED_GAME_VERSION, '1.1.25', CURRENT_GAME_VERSION]) {
+  for (const enteredVersion of [MIN_SUPPORTED_GAME_VERSION, CURRENT_GAME_VERSION]) {
     const project = createModProject({
       modId: 'com.test.custom_ver',
       name: 'Custom Version Mod',
@@ -517,7 +533,7 @@ test('createModProject preserves exact trimmed supportedGameVersion without lega
     });
 
     assert.equal(project.manifest.supportedGameVersion, enteredVersion);
-    assert.equal(project.manifest.minGameVersion, '1.1.24');
+    assert.equal(project.manifest.minGameVersion, MIN_SUPPORTED_GAME_VERSION);
     assert.equal(project.manifest.maxGameVersion, CURRENT_GAME_VERSION);
 
     const manifestFile = project.files.find((f) => f.path === 'mod.manifest.json');
@@ -538,7 +554,7 @@ test('createModProject preserves exact trimmed supportedGameVersion without lega
   }
 });
 
-test('validator flags legacy "1.9.x (Current)", "< 1.1.24", and "> CURRENT_GAME_VERSION" while accepting <= CURRENT_GAME_VERSION SemVer', async () => {
+test('validator flags legacy "1.9.x (Current)", "< MIN_SUPPORTED_GAME_VERSION", and "> CURRENT_GAME_VERSION" while accepting <= CURRENT_GAME_VERSION SemVer', async () => {
   const legacyProject = createStarterSampleProject();
   legacyProject.manifest.supportedGameVersion = '1.9.x (Current)';
   const legacyValidation = await validateModProject(legacyProject, [legacyProject], 'universal');
@@ -549,7 +565,7 @@ test('validator flags legacy "1.9.x (Current)", "< 1.1.24", and "> CURRENT_GAME_
   );
 
   const belowMinProject = createStarterSampleProject();
-  belowMinProject.manifest.supportedGameVersion = '1.1.23';
+  belowMinProject.manifest.supportedGameVersion = '1.1.2';
   const belowMinValidation = await validateModProject(belowMinProject, [belowMinProject], 'universal');
   assert.ok(
     belowMinValidation.issues.some(
@@ -664,7 +680,7 @@ test('general .woa3d classification, serialization, import, and category/content
   const wrongCatZip = new JSZip();
   wrongCatZip.file(
     'mod.json',
-    JSON.stringify({ modId: 'com.test.wrong_cat', name: 'Wrong Cat', version: '1.0.0', supportedGameVersion: '1.1.24' })
+    JSON.stringify({ modId: 'com.test.wrong_cat', name: 'Wrong Cat', version: '1.0.0', supportedGameVersion: CURRENT_GAME_VERSION })
   );
   wrongCatZip.file('assets/textures/misplaced_sword.woa3d', JSON.stringify({ format: 'WOA3D', preset: 'relic-sword' }));
   const wrongCatFile = new File([await wrongCatZip.generateAsync({ type: 'blob' })], 'wrong.woamod');
@@ -674,7 +690,7 @@ test('general .woa3d classification, serialization, import, and category/content
   const badWoaZip = new JSZip();
   badWoaZip.file(
     'mod.json',
-    JSON.stringify({ modId: 'com.test.bad_woa3d', name: 'Bad WOA3D', version: '1.0.0', supportedGameVersion: '1.1.24' })
+    JSON.stringify({ modId: 'com.test.bad_woa3d', name: 'Bad WOA3D', version: '1.0.0', supportedGameVersion: CURRENT_GAME_VERSION })
   );
   badWoaZip.file('assets/models/broken.woa3d', '{not-valid-json');
   const badWoaFile = new File([await badWoaZip.generateAsync({ type: 'blob' })], 'broken.woamod');
@@ -1029,7 +1045,7 @@ test('validator separates resolved game version from Mod Creator app version (1.
   assert.equal(validateMaxGameVersion('2.0.0', CURRENT_GAME_VERSION).valid, false);
   assert.equal(validateMaxGameVersion('2.0.0', CURRENT_GAME_VERSION).code, 'above_current');
   assert.equal(validateMaxGameVersion('2.x', CURRENT_GAME_VERSION).valid, false);
-  assert.equal(validateMaxGameVersion('1.1.24', CURRENT_GAME_VERSION).valid, false);
+  assert.equal(validateMaxGameVersion('1.1.2', CURRENT_GAME_VERSION).valid, false);
 
   const badMaxMod = createModProject({
     modId: 'com.test.bad_max',
@@ -1058,9 +1074,9 @@ test('schemaVersion v1 (backward-compatible) and v2 pass validation while preser
       name: 'Legacy V1 Mod',
       version: '1.0.0',
       author: 'LegacyAuthor',
-      description: 'Backward compatible schema v1 mod targeting 1.1.24.',
-      supportedGameVersion: '1.1.24',
-      minGameVersion: '1.1.24',
+      description: 'Backward compatible schema v1 mod.',
+      supportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      minGameVersion: MIN_SUPPORTED_GAME_VERSION,
       categories: ['Items'],
     })
   );
@@ -1077,7 +1093,7 @@ test('schemaVersion v1 (backward-compatible) and v2 pass validation while preser
   const v1File = new File([await v1Zip.generateAsync({ type: 'blob' })], 'legacy-v1.woamod');
   const importedV1 = await importModFromFile(v1File);
   // Original project supportedGameVersion is NOT silently overwritten
-  assert.equal(importedV1.manifest.supportedGameVersion, '1.1.24');
+  assert.equal(importedV1.manifest.supportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
   assert.equal(importedV1.manifest.maxGameVersion, undefined);
   assert.equal(importedV1.manifest.packageFormatVersion, 1);
 
@@ -1094,21 +1110,21 @@ test('schemaVersion v1 (backward-compatible) and v2 pass validation while preser
       modId: 'com.test.bad_schema',
       name: 'Unsupported Schema',
       version: '1.0.0',
-      supportedGameVersion: '1.1.25',
+      supportedGameVersion: CURRENT_GAME_VERSION,
     })
   );
   const badSchemaFile = new File([await badSchemaZip.generateAsync({ type: 'blob' })], 'bad-schema.woamod');
   await assert.rejects(() => importModFromFile(badSchemaFile), /Unsupported mod schemaVersion/i);
 });
 
-test('Entities mod with assets/models/clockwork_sentinel.woa3d (v1 & v2) validates, exports, and re-imports cleanly for 1.1.25', async () => {
+test('Entities mod with assets/models/clockwork_sentinel.woa3d (v1 & v2) validates, exports, and re-imports cleanly', async () => {
   const sentinelProject = createModProject({
     modId: 'com.test.clockwork_mod',
     name: 'Clockwork Guardians',
     version: '0.1.0',
     author: 'Tester',
-    description: 'Includes clockwork_sentinel.woa3d entity model for World of Adventure 1.1.25.',
-    supportedGameVersion: '1.1.25',
+    description: 'Includes clockwork_sentinel.woa3d entity model for World of Adventure.',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Entities'],
     templateId: 'blank',
   });
@@ -1151,7 +1167,7 @@ test('Entities mod with assets/models/clockwork_sentinel.woa3d (v1 & v2) validat
   const reimported = await importModFromFile(
     new File([exported.blob], exported.filename, { type: 'application/octet-stream' })
   );
-  assert.equal(reimported.manifest.supportedGameVersion, '1.1.25');
+  assert.equal(reimported.manifest.supportedGameVersion, CURRENT_GAME_VERSION);
   assert.equal(reimported.manifest.maxGameVersion, CURRENT_GAME_VERSION);
   assert.ok(
     reimported.assets.some((a) => a.path === 'assets/models/clockwork_sentinel.woa3d'),
@@ -1215,7 +1231,7 @@ test('WOA3D category derivation, legacy aliases, invalid category rejection, and
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies monsters content + monsters clockwork_sentinel.woa3d passes validation.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Entities'],
     templateId: 'biome-creature',
   });
@@ -1240,7 +1256,7 @@ test('WOA3D category derivation, legacy aliases, invalid category rejection, and
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies monster referencing weapons model fails validation.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Entities'],
     templateId: 'biome-creature',
   });
@@ -1277,7 +1293,7 @@ test('WOA3D category derivation, legacy aliases, invalid category rejection, and
       version: '0.1.0',
       author: 'Tester',
       description: `Validates ${templateId} template for 1.1.25.`,
-      supportedGameVersion: '1.1.25',
+      supportedGameVersion: CURRENT_GAME_VERSION,
       categories: templateId === 'weapon-pack' ? ['Weapons', 'Items'] : ['Items'],
       templateId,
     });
@@ -1297,7 +1313,7 @@ test('World Spawning supports exact decimal/negative coordinates, modes, behavio
     version: '1.2.0',
     author: 'Tester',
     description: 'Verifies exact world spawn coordinates across weapons, NPCs, monsters, items, and buildings.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons', 'Entities', 'Blocks'],
     templateId: 'complete-mod',
   });
@@ -1574,7 +1590,7 @@ test('World Spawning validation catches invalid coordinates, duplicate IDs, bad 
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies cross-entry duplicate spawnId and structure overlap detection.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Blocks'],
     templateId: 'building-dungeon',
   });
@@ -1627,8 +1643,8 @@ test('Backward compatibility: v1 and v2 .woamod archives without spawnConfig imp
       version: '1.0.0',
       author: 'Tester',
       description: 'Legacy package without spawnConfig.',
-      supportedGameVersion: '1.1.24',
-      minGameVersion: '1.1.24',
+      supportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      minGameVersion: MIN_SUPPORTED_GAME_VERSION,
       categories: ['Items'],
       dependencies: [],
     };
@@ -1720,7 +1736,7 @@ test('Events sandbox simulation: starter sword, NPC dialogue/choice, monster & a
       version: '1.0.0',
       author: 'Tester',
       description: 'Tests sandbox event engine.',
-      supportedGameVersion: '1.1.25',
+      supportedGameVersion: CURRENT_GAME_VERSION,
       categories: ['Weapons', 'Items', 'Quests'],
       templateId: 'weapon-pack',
     })
@@ -1917,7 +1933,7 @@ test('Events serialize to data/events.json, survive .woamod export/re-import, an
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies data/events.json export, localization, and re-import.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons', 'Items'],
     templateId: 'weapon-pack',
   });
@@ -2046,7 +2062,7 @@ test('Event validation rejects unsupported multiplayer_authority, script injecti
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies event project validation rules.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Items'],
     templateId: 'weapon-pack',
   });
@@ -2095,7 +2111,7 @@ test('E2E Single Custom Weapon Mod: spawnConfig persists through save/reload, co
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies single custom sword with world spawn config exports cleanly into data/spawns.json.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons'],
     templateId: 'weapon-pack',
   });
@@ -2255,7 +2271,7 @@ test('Archive spawn diagnostics detect empty data/spawns.json, invalid coords/qu
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies archive diagnostics catch broken or empty spawn payloads.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons'],
     templateId: 'weapon-pack',
   });
@@ -2345,7 +2361,7 @@ test('Multi-entity generic world spawn export covers all supported types and exc
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies generic world spawn compilation across item, weapon, armor, npc, monster, building, world_object.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Items', 'Weapons', 'Entities', 'Blocks'],
     templateId: 'complete-mod',
   });
@@ -2488,7 +2504,7 @@ test('Backward v1 fallback and forward-compatible extensions/sceneState round-tr
     version: '1.2.0',
     author: 'Tester',
     description: 'Verifies backward v1 fallback and forward extensions preservation.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons'],
     templateId: 'weapon-pack',
   });
@@ -2599,7 +2615,7 @@ test('Validation blocks OS paths in customProperties, extensions, and catches br
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies validation catches OS paths and broken prefab refs.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Items'],
     templateId: 'complete-mod',
   });
@@ -2700,7 +2716,7 @@ test('SHA-256 tamper detection flags modified binary asset bytes with same byte 
     version: '1.0.0',
     author: 'Tester',
     description: 'Verifies SHA-256 integrity checks catch tampered asset bytes.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Items'],
     templateId: 'complete-mod',
   });
@@ -2749,7 +2765,7 @@ test('FINAL ACCEPTANCE TEST MOD: Full Save -> Reload -> Export -> Inspect -> Imp
     version: '2.1.0',
     author: 'QA Engineer',
     description: 'End-to-end acceptance package containing all content, asset, spawn, dialogue, event, and custom property systems.',
-    supportedGameVersion: '1.1.25',
+    supportedGameVersion: CURRENT_GAME_VERSION,
     categories: ['Weapons', 'Items', 'Quests', 'Entities'],
     templateId: 'complete-mod',
   });
@@ -3169,7 +3185,7 @@ test('FINAL ACCEPTANCE TEST MOD: Full Save -> Reload -> Export -> Inspect -> Imp
 
 test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric SemVer (1.1.9 < 1.1.10), dynamic ranges, capabilities, and backward compat', async () => {
   // 1. Single source of truth & settings auto-upgrade
-  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.3');
   assert.ok(compareGameVersions(CURRENT_GAME_VERSION, MIN_SUPPORTED_GAME_VERSION) >= 0);
   assert.equal(DEFAULT_GAME_VERSION, CURRENT_GAME_VERSION);
   assert.equal(APP_VERSION, '1.0.0');
@@ -3180,8 +3196,8 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
 
   const upgradedSettings = syncStoredLanguageFallback({
     ...DEFAULT_EDITOR_SETTINGS,
-    defaultGameVersion: '1.1.25',
-    knownCurrentGameVersion: '1.1.25',
+    defaultGameVersion: '1.1.2',
+    knownCurrentGameVersion: '1.1.2',
   });
   assert.equal(upgradedSettings.defaultGameVersion, CURRENT_GAME_VERSION);
   assert.equal(upgradedSettings.knownCurrentGameVersion, CURRENT_GAME_VERSION);
@@ -3190,12 +3206,13 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
   const customSettings = syncStoredLanguageFallback({
     ...DEFAULT_EDITOR_SETTINGS,
     defaultGameVersion: '9.9.0',
-    knownCurrentGameVersion: '1.1.25',
+    knownCurrentGameVersion: '1.1.2',
   });
   assert.equal(customSettings.defaultGameVersion, CURRENT_GAME_VERSION);
   assert.equal(customSettings.knownCurrentGameVersion, CURRENT_GAME_VERSION);
 
   // 2. Numeric SemVer comparator (never lexicographical string ordering)
+  assert.ok(compareGameVersions('1.1.3', '1.1.4') < 0);
   assert.ok(compareGameVersions('1.1.9', '1.1.10') < 0);
   assert.ok(compareGameVersions('1.1.10', '1.1.9') > 0);
   assert.ok(compareGameVersions('1.1.24', '1.1.25') < 0);
@@ -3204,10 +3221,57 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
   assert.ok(compareGameVersions('1.1.26', '1.1.30') < 0);
   assert.ok(compareGameVersions('1.1.26-beta.1', '1.1.26') < 0);
   assert.ok(compareGameVersions('1.1.26-alpha.2', '1.1.26-alpha.10') < 0);
+  assert.equal(incrementPatchVersion('1.1.3'), '1.1.4');
   assert.equal(incrementPatchVersion('1.1.26'), '1.1.27');
   assert.equal(incrementPatchVersion('1.1.30'), '1.1.31');
 
-  // 3. Game 1.1.26 compatibility range (>= 1.1.24 < 1.1.27)
+  // 2b. Game 1.1.3 & 1.1.4 compatibility range (>= 1.1.3 < 1.1.4 / 1.1.5)
+  const range113 = resolveModGameVersionRange(
+    { supportedGameVersion: '1.1.3', minGameVersion: '1.1.3' },
+    { currentGameVersion: '1.1.3', minSupportedGameVersion: '1.1.3' }
+  );
+  assert.deepEqual(range113, {
+    min: '1.1.3',
+    max: '1.1.3',
+    maxExclusive: '1.1.4',
+    expression: '>= 1.1.3 < 1.1.4',
+    display: '1.1.3 - 1.1.3',
+  });
+  assert.equal(isGameVersionInCompatibilityRange('1.1.2', range113), false);
+  assert.equal(isGameVersionInCompatibilityRange('1.1.3', range113), true);
+  assert.equal(isGameVersionInCompatibilityRange('1.1.4', range113), false);
+  assert.equal(
+    evaluateModCompatibility(
+      { manifest: { supportedGameVersion: '1.1.3', minGameVersion: '1.1.3' } },
+      { currentGameVersion: '1.1.3', minSupportedGameVersion: '1.1.3' }
+    ).compatible,
+    true
+  );
+  assert.equal(
+    evaluateModCompatibility(
+      { manifest: { supportedGameVersion: '1.1.4', minGameVersion: '1.1.3' } },
+      { currentGameVersion: '1.1.3', minSupportedGameVersion: '1.1.3' }
+    ).compatible,
+    false
+  );
+  for (const modVer of ['1.1.3', '1.1.4']) {
+    assert.equal(
+      evaluateModCompatibility(
+        { manifest: { supportedGameVersion: modVer, minGameVersion: '1.1.3' } },
+        { currentGameVersion: '1.1.4', minSupportedGameVersion: '1.1.3' }
+      ).compatible,
+      true
+    );
+  }
+  assert.equal(
+    evaluateModCompatibility(
+      { manifest: { supportedGameVersion: '1.1.5', minGameVersion: '1.1.3' } },
+      { currentGameVersion: '1.1.4', minSupportedGameVersion: '1.1.3' }
+    ).compatible,
+    false
+  );
+
+  // 3. Parameterized Game 1.1.26 compatibility range (>= 1.1.24 < 1.1.27)
   const range26 = resolveModGameVersionRange(
     { supportedGameVersion: '1.1.26', minGameVersion: '1.1.24' },
     { currentGameVersion: '1.1.26', minSupportedGameVersion: '1.1.24' }
@@ -3281,9 +3345,9 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
     name: 'Capability Check Mod',
     version: '1.0.0',
     author: 'Tester',
-    description: 'Targets 1.1.24 numerically but requires an unsupported API & capability.',
-    supportedGameVersion: '1.1.24',
-    minGameVersion: '1.1.24',
+    description: 'Targets MIN_SUPPORTED_GAME_VERSION numerically but requires an unsupported API & capability.',
+    supportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+    minGameVersion: MIN_SUPPORTED_GAME_VERSION,
     minModApiVersion: 2,
     requiredCapabilities: ['future.hologram.engine'],
     categories: ['Items'],
@@ -3312,8 +3376,8 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
       name: 'Legacy String Compatibility Mod',
       version: '1.0.0',
       author: 'Tester',
-      description: 'Uses string supportedGameVersion 1.1.25 without min/max fields.',
-      supportedGameVersion: '1.1.25',
+      description: 'Uses string supportedGameVersion without min/max fields.',
+      supportedGameVersion: CURRENT_GAME_VERSION,
       categories: ['Items'],
     })
   );
@@ -3329,7 +3393,7 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
   const importedLegacy = await importModFromFile(
     new File([await legacyZip.generateAsync({ type: 'blob' })], 'legacy-string.woamod')
   );
-  assert.equal(importedLegacy.manifest.supportedGameVersion, '1.1.25');
+  assert.equal(importedLegacy.manifest.supportedGameVersion, CURRENT_GAME_VERSION);
   assert.equal(importedLegacy.manifest.maxGameVersion, undefined);
   const legacyReport = await validateModProject(importedLegacy, [importedLegacy], 'universal');
   assert.equal(legacyReport.errorCount, 0, JSON.stringify(legacyReport.issues));
@@ -3337,14 +3401,14 @@ test('GENERIC VERSIONING & COMPATIBILITY SUITE: single source of truth, numeric 
 
   // Object-form supportedGameVersion parsing
   const parsedObj = parseSupportedGameVersionInput({
-    min: '1.1.24',
-    max: '1.1.26',
-    target: '1.1.26',
+    min: '1.1.3',
+    max: '1.1.4',
+    target: '1.1.4',
   });
   assert.deepEqual(parsedObj, {
-    supportedGameVersion: '1.1.26',
-    minGameVersion: '1.1.24',
-    maxGameVersion: '1.1.26',
+    supportedGameVersion: '1.1.4',
+    minGameVersion: '1.1.3',
+    maxGameVersion: '1.1.4',
   });
 
   // 7. End-to-end new mod export -> .woamod inspection for resolved CURRENT_GAME_VERSION
@@ -3816,7 +3880,7 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   assert.equal(buildMeta.currentGameVersion, CURRENT_GAME_VERSION);
   assert.equal(buildMeta.minSupportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
   assert.equal(buildMeta.modCreatorVersion, APP_VERSION);
-  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.3');
   assert.equal(WOA_MOD_API_VERSION, GAME_COMPATIBILITY_CONFIG.modApiVersion);
   assert.equal(MAX_SUPPORTED_MOD_API_VERSION, GAME_COMPATIBILITY_CONFIG.maximumSupportedModApiVersion);
   assert.equal(CURRENT_MOD_CONTENT_SCHEMA_VERSION, GAME_COMPATIBILITY_CONFIG.contentSchemaVersion);
@@ -3824,7 +3888,7 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
 
   const nextFutureVersion = incrementPatchVersion(CURRENT_GAME_VERSION);
 
-  // 2. New Mod Defaults: min=1.1.24, target=CURRENT_GAME_VERSION, max=CURRENT_GAME_VERSION (never > CURRENT_GAME_VERSION)
+  // 2. New Mod Defaults: min=MIN_SUPPORTED_GAME_VERSION (1.1.3), target=CURRENT_GAME_VERSION, max=CURRENT_GAME_VERSION (never > CURRENT_GAME_VERSION)
   const fresh = createModProject({
     modId: 'com.test.compat_defaults',
     name: 'Compat Defaults Mod',
@@ -3839,7 +3903,7 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   assert.equal(fresh.manifest.supportedGameVersion, CURRENT_GAME_VERSION);
   assert.equal(fresh.manifest.maxGameVersion, CURRENT_GAME_VERSION);
 
-  // 3. Valid versions on resolved host (1.1.24..CURRENT_GAME_VERSION) pass validation and export clean .woamod
+  // 3. Valid versions on resolved host (MIN_SUPPORTED_GAME_VERSION..CURRENT_GAME_VERSION) pass validation and export clean .woamod
   for (const targetVer of enumeratePatchVersionsInRange(MIN_SUPPORTED_GAME_VERSION, CURRENT_GAME_VERSION)) {
     const validMod = createModProject({
       modId: `com.test.compat_${targetVer.replace(/\./g, '_')}`,
@@ -3913,21 +3977,21 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   );
 
   // Inverted range (min > target) & (max < target)
-  assert.equal(validateMinGameVersion(CURRENT_GAME_VERSION, '1.1.25').valid, false);
-  assert.equal(validateMinGameVersion(CURRENT_GAME_VERSION, '1.1.25').code, 'above_target');
+  assert.equal(validateMinGameVersion('1.1.4', '1.1.3', '1.1.3', '1.1.4').valid, false);
+  assert.equal(validateMinGameVersion('1.1.4', '1.1.3', '1.1.3', '1.1.4').code, 'above_target');
   const invertedMinMod = {
     ...fresh,
     manifest: {
       ...fresh.manifest,
-      minGameVersion: CURRENT_GAME_VERSION,
-      supportedGameVersion: '1.1.25',
+      minGameVersion: incrementPatchVersion(CURRENT_GAME_VERSION),
+      supportedGameVersion: CURRENT_GAME_VERSION,
       maxGameVersion: CURRENT_GAME_VERSION,
     },
   };
   const invertedMinVal = await validateModProject(invertedMinMod, [invertedMinMod], 'universal');
   assert.ok(
     invertedMinVal.issues.some(
-      (i) => i.severity === 'error' && i.code === 'INVALID_GAME_VERSION_RANGE'
+      (i) => i.severity === 'error' && (i.code === 'INVALID_GAME_VERSION_RANGE' || i.code === 'UNSUPPORTED_GAME_VERSION')
     )
   );
 
@@ -3969,9 +4033,9 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
       name: 'Older Relic Pack',
       version: '1.0.0',
       author: 'OldCreator',
-      description: 'Targets 1.1.24 without maxGameVersion; must preserve data on import and migrate cleanly.',
-      supportedGameVersion: '1.1.24',
-      minGameVersion: '1.1.24',
+      description: 'Targets MIN_SUPPORTED_GAME_VERSION without maxGameVersion; must preserve data on import and migrate cleanly.',
+      supportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      minGameVersion: MIN_SUPPORTED_GAME_VERSION,
       categories: ['Weapons'],
     })
   );
@@ -3986,7 +4050,7 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   const importedOld = await importModFromFile(
     new File([await oldZip.generateAsync({ type: 'blob' })], 'older.woamod')
   );
-  assert.equal(importedOld.manifest.supportedGameVersion, '1.1.24');
+  assert.equal(importedOld.manifest.supportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
   assert.equal(importedOld.manifest.maxGameVersion, undefined);
 
   const assessment = assessManifestCompatibilityAndMigration(importedOld.manifest);
@@ -4002,13 +4066,14 @@ test('COMPATIBILITY REDESIGN SUITE: single source of truth, blocking future-vers
   assert.equal(migratedContents.weapons[0].name, 'Sun Blade');
 });
 
-test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict release failure without version, and simulated v1.1.28 & v1.1.29 releases with zero code changes', () => {
+test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: INPUT_GAME_VERSION=1.1.3, tag normalization, strict release failure, and simulated future releases (1.1.4, 1.1.5, 1.2.0, 2.0.0)', () => {
   const rootDir = process.cwd();
 
   // 1. Tag normalization across supported formats
+  assert.equal(normalizeGameVersionTag('1.1.3'), '1.1.3');
+  assert.equal(normalizeGameVersionTag('v1.1.3'), '1.1.3');
   assert.equal(normalizeGameVersionTag('v1.1.26'), '1.1.26');
-  assert.equal(normalizeGameVersionTag('v1.1.28'), '1.1.28');
-  assert.equal(normalizeGameVersionTag('refs/tags/v1.1.29'), '1.1.29');
+  assert.equal(normalizeGameVersionTag('refs/tags/v1.1.4'), '1.1.4');
   assert.equal(normalizeGameVersionTag('woa-v1.2.0'), '1.2.0');
   assert.equal(normalizeGameVersionTag('2.0.0'), '2.0.0');
   assert.equal(normalizeGameVersionTag('1.9.x'), null);
@@ -4021,29 +4086,52 @@ test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict rele
     /Release\/build requires a valid World of Adventure game version/i
   );
 
-  // 3. Tag resolution produces clean normalized versions for future releases
-  const resolved28 = resolveGameVersionConfig({
+  // 2b. Exact current GitHub Actions case: INPUT_GAME_VERSION=1.1.3 resolves cleanly with min 1.1.3
+  const resolved113 = resolveGameVersionConfig({
     rootDir,
     releaseMode: true,
-    tag: 'refs/tags/v1.1.28',
-    env: {},
+    env: { INPUT_GAME_VERSION: '1.1.3' },
   });
-  assert.equal(resolved28.currentGameVersion, '1.1.28');
-  assert.equal(resolved28.minSupportedGameVersion, '1.1.24');
-  assert.equal(resolved28.source, 'git-tag');
+  assert.equal(resolved113.currentGameVersion, '1.1.3');
+  assert.equal(resolved113.minSupportedGameVersion, '1.1.3');
+  assert.equal(resolved113.source, 'env:INPUT_GAME_VERSION');
 
-  const resolved29 = resolveGameVersionConfig({
+  // Reject invalid range where minimumSupportedGameVersion > currentGameVersion (e.g., stale 1.1.24 > 1.1.3)
+  assert.throws(
+    () =>
+      resolveGameVersionConfig({
+        rootDir,
+        releaseMode: true,
+        minSupportedGameVersion: '1.1.24',
+        env: { INPUT_GAME_VERSION: '1.1.3' },
+      }),
+    /Invalid game compatibility range: minimumSupportedGameVersion \(1\.1\.24\) exceeds currentGameVersion \(1\.1\.3\)/i
+  );
+
+  // 3. Tag & input resolution produces clean normalized versions for future releases
+  for (const ver of ['1.1.3', '1.1.4', '1.1.5', '1.2.0', '2.0.0']) {
+    const resolved = resolveGameVersionConfig({
+      rootDir,
+      releaseMode: true,
+      env: { INPUT_GAME_VERSION: ver },
+    });
+    assert.equal(resolved.currentGameVersion, ver);
+    assert.equal(resolved.minSupportedGameVersion, '1.1.3');
+    assert.equal(resolved.source, 'env:INPUT_GAME_VERSION');
+  }
+
+  const resolvedTag200 = resolveGameVersionConfig({
     rootDir,
     releaseMode: true,
-    tag: 'v1.1.29',
+    tag: 'refs/tags/v2.0.0',
     env: {},
   });
-  assert.equal(resolved29.currentGameVersion, '1.1.29');
-  assert.equal(resolved29.minSupportedGameVersion, '1.1.24');
+  assert.equal(resolvedTag200.currentGameVersion, '2.0.0');
+  assert.equal(resolvedTag200.minSupportedGameVersion, '1.1.3');
+  assert.equal(resolvedTag200.source, 'git-tag');
 
-  // 4. End-to-end simulated future releases (v1.1.28 and v1.1.29) in fresh isolated processes
-  for (const tag of ['v1.1.28', 'v1.1.29']) {
-    const expectedVer = tag.slice(1);
+  // 4. End-to-end simulated releases (1.1.3, 1.1.4, 1.2.0, 2.0.0) in fresh isolated processes
+  for (const expectedVer of ['1.1.3', '1.1.4', '1.2.0', '2.0.0']) {
     const probeScript = [
       "import assert from 'node:assert/strict';",
       "import JSZip from 'jszip';",
@@ -4053,14 +4141,14 @@ test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict rele
       "import { getBuildMetadata } from './src/core/version.ts';",
       "const expected = process.env.EXPECTED_VER;",
       "assert.equal(CURRENT_GAME_VERSION, expected);",
-      "assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');",
+      "assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.3');",
       "const meta = getBuildMetadata();",
       "assert.equal(meta.currentGameVersion, expected);",
       "assert.equal(meta.modCreatorVersion, '1.0.0');",
       "const mod = createModProject({ modId: 'com.test.sim_release', name: 'Sim Release Mod', version: '1.0.0', author: 'CI', description: 'Simulated release check.', supportedGameVersion: CURRENT_GAME_VERSION, categories: ['Items'], templateId: 'blank' });",
       "assert.equal(mod.manifest.supportedGameVersion, expected);",
       "assert.equal(mod.manifest.maxGameVersion, expected);",
-      "assert.equal(mod.manifest.minGameVersion, '1.1.24');",
+      "assert.equal(mod.manifest.minGameVersion, '1.1.3');",
       "const exp = await exportModArchiveBlob(mod, 'universal', { confirmWarnings: true });",
       "const bytes = new Uint8Array(await exp.blob.arrayBuffer());",
       "const zip = await JSZip.loadAsync(bytes);",
@@ -4068,15 +4156,15 @@ test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict rele
       "assert.equal(modJson.currentGameVersion, expected);",
       "assert.equal(modJson.supportedGameVersion, expected);",
       "assert.equal(modJson.targetGameVersion, expected);",
-      "assert.equal(modJson.minimumGameVersion, '1.1.24');",
+      "assert.equal(modJson.minimumGameVersion, '1.1.3');",
       "assert.equal(modJson.maximumGameVersion, expected);",
       "assert.equal(modJson.buildMetadata.currentGameVersion, expected);",
       "const diag = await diagnoseWoamodPackage(bytes);",
       "assert.equal(diag.valid, true);",
       "assert.equal(diag.currentGameVersion, expected);",
       "const nextVer = incrementPatchVersion(expected);",
-      "assert.equal(evaluateModCompatibility({ manifest: { supportedGameVersion: expected, minGameVersion: '1.1.24' } }).compatible, true);",
-      "assert.equal(evaluateModCompatibility({ manifest: { supportedGameVersion: nextVer, minGameVersion: '1.1.24' } }).compatible, false);",
+      "assert.equal(evaluateModCompatibility({ manifest: { supportedGameVersion: expected, minGameVersion: '1.1.3' } }).compatible, true);",
+      "assert.equal(evaluateModCompatibility({ manifest: { supportedGameVersion: nextVer, minGameVersion: '1.1.3' } }).compatible, false);",
       "console.log('OK:' + expected);",
     ].join('\n');
 
@@ -4087,7 +4175,7 @@ test('DYNAMIC BUILD-TIME GAME VERSION RESOLUTION: tag normalization, strict rele
         cwd: rootDir,
         env: {
           ...process.env,
-          WOA_GAME_VERSION: tag,
+          WOA_GAME_VERSION: `v${expectedVer}`,
           WOA_RELEASE_BUILD: 'true',
           WOA_GAME_VERSION_SOURCE: 'git-tag',
           EXPECTED_VER: expectedVer,
@@ -4268,8 +4356,8 @@ test('MOD API VERSION NORMALIZATION & COMPATIBILITY SUITE (Tests A-G + Skyreach 
       version: '1.0.0',
       author: 'OldDev',
       description: 'Legacy v1 package omitting modApiVersion.',
-      supportedGameVersion: '1.1.24',
-      minGameVersion: '1.1.24',
+      supportedGameVersion: MIN_SUPPORTED_GAME_VERSION,
+      minGameVersion: MIN_SUPPORTED_GAME_VERSION,
       categories: ['Items'],
     })
   );
@@ -4311,8 +4399,8 @@ test('MOD API VERSION NORMALIZATION & COMPATIBILITY SUITE (Tests A-G + Skyreach 
     new File([await legacyMissingZip.generateAsync({ type: 'blob' })], 'legacy_missing.woamod')
   );
   assert.equal(importedLegacyMissing.manifest.modApiVersion, 1);
-  assert.equal(importedLegacyMissing.manifest.supportedGameVersion, '1.1.24');
-  assert.equal(importedLegacyMissing.manifest.minGameVersion, '1.1.24');
+  assert.equal(importedLegacyMissing.manifest.supportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
+  assert.equal(importedLegacyMissing.manifest.minGameVersion, MIN_SUPPORTED_GAME_VERSION);
   assert.equal(importedLegacyMissing.manifest.maxGameVersion, undefined);
   const legacyReExported = await exportModArchiveBlob(importedLegacyMissing, 'universal', { confirmWarnings: true });
   const legacyReExportZip = await JSZip.loadAsync(await legacyReExported.blob.arrayBuffer());
@@ -4364,7 +4452,7 @@ test('MOD API VERSION NORMALIZATION & COMPATIBILITY SUITE (Tests A-G + Skyreach 
 
   // Test G: Game version, creator version, schema version remain decoupled from integer modApiVersion
   assert.equal(APP_VERSION, '1.0.0');
-  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.24');
+  assert.equal(MIN_SUPPORTED_GAME_VERSION, '1.1.3');
   assert.equal(CURRENT_MOD_CONTENT_SCHEMA_VERSION, 2);
   assert.equal(WOA_MOD_API_VERSION, 1);
 
@@ -4389,7 +4477,7 @@ test('MOD API VERSION NORMALIZATION & COMPATIBILITY SUITE (Tests A-G + Skyreach 
   const skyreachModJson = JSON.parse(await skyreachZip.file('mod.json')!.async('string')) as Record<string, unknown>;
   assert.equal(skyreachModJson.modApiVersion, 1);
   assert.equal(skyreachModJson.currentGameVersion, CURRENT_GAME_VERSION);
-  assert.equal(skyreachModJson.minSupportedGameVersion, '1.1.24');
+  assert.equal(skyreachModJson.minSupportedGameVersion, MIN_SUPPORTED_GAME_VERSION);
   assert.ok(skyreachZip.file('data/weapons.json'));
   assert.ok(skyreachZip.file('data/items.json'));
   assert.ok(skyreachZip.file('data/npcs.json'));

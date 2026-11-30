@@ -435,12 +435,12 @@ export function parseGameVersion(version: string): ParsedGameVersion | null {
   };
 }
 
+const parsedMinGameVersionTuple = parseGameVersion(MIN_SUPPORTED_GAME_VERSION);
+if (!parsedMinGameVersionTuple) {
+  throw new Error(`Invalid MIN_SUPPORTED_GAME_VERSION="${MIN_SUPPORTED_GAME_VERSION}".`);
+}
 const MIN_GAME_VERSION_TUPLE: Pick<ParsedGameVersion, 'major' | 'minor' | 'patch'> =
-  parseGameVersion(MIN_SUPPORTED_GAME_VERSION) ?? {
-    major: 1,
-    minor: 1,
-    patch: 24,
-  };
+  parsedMinGameVersionTuple;
 
 export function compareGameVersionTuples(
   a: Pick<ParsedGameVersion, 'major' | 'minor' | 'patch' | 'prerelease'>,

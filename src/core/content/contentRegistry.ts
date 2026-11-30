@@ -12,6 +12,7 @@ import {
 } from '@/src/i18n';
 import {
   buildEntitySpawnKindIndex,
+  canonicalStableStringify,
   normalizeCanonicalAudioPath,
   resolveCanonicalAudioPath,
   resolveCanonicalEnglishName,
@@ -2501,6 +2502,7 @@ export function collectCompiledWorldSpawnRules(
           ruleSource: 'content_spawn_config',
           spawnType: 'world_spawn',
           contentType: kind,
+          targetContentType: kind,
           contentId: entry.id,
           entityId: entry.id,
           contentName: entry.name || entry.id,
@@ -2510,6 +2512,9 @@ export function collectCompiledWorldSpawnRules(
           mode: norm.mode,
           referenceObjectId: norm.referenceObjectId ?? '',
           label,
+          x: loc.position.x,
+          y: loc.position.y,
+          z: loc.position.z,
           position: { ...loc.position },
           rotation: { ...loc.rotation },
           scale: { ...loc.scale },
@@ -2568,6 +2573,42 @@ export function serializeSpawnsFile(
         { contents, entityKindById }
       );
       const serialized = serializeContentEntryForExport(e) as Record<string, unknown>;
+      const rawPoints = Array.isArray(e.spawnPoints) ? e.spawnPoints : [];
+      const primaryPoint = rawPoints[0];
+      const extPos =
+        serialized.position && typeof serialized.position === 'object'
+          ? (serialized.position as { x?: unknown; y?: unknown; z?: unknown })
+          : undefined;
+      const xCoord =
+        typeof primaryPoint?.x === 'number' && Number.isFinite(primaryPoint.x)
+          ? primaryPoint.x
+          : typeof serialized.x === 'number' && Number.isFinite(serialized.x)
+            ? serialized.x
+            : typeof extPos?.x === 'number' && Number.isFinite(extPos.x)
+              ? extPos.x
+              : undefined;
+      const yCoord =
+        typeof primaryPoint?.y === 'number' && Number.isFinite(primaryPoint.y)
+          ? primaryPoint.y
+          : typeof serialized.y === 'number' && Number.isFinite(serialized.y)
+            ? serialized.y
+            : typeof extPos?.y === 'number' && Number.isFinite(extPos.y)
+              ? extPos.y
+              : 0;
+      const zCoord =
+        typeof primaryPoint?.z === 'number' && Number.isFinite(primaryPoint.z)
+          ? primaryPoint.z
+          : typeof serialized.z === 'number' && Number.isFinite(serialized.z)
+            ? serialized.z
+            : typeof extPos?.z === 'number' && Number.isFinite(extPos.z)
+              ? extPos.z
+              : undefined;
+      const hasNumericXZ =
+        typeof xCoord === 'number' &&
+        Number.isFinite(xCoord) &&
+        typeof zCoord === 'number' &&
+        Number.isFinite(zCoord);
+
       return {
         ...serialized,
         spawnId: e.id,
@@ -2575,6 +2616,14 @@ export function serializeSpawnsFile(
         contentType: targetContentType,
         targetContentType,
         ruleSource: 'spawn_definition',
+        ...(hasNumericXZ
+          ? {
+              x: xCoord,
+              y: yCoord,
+              z: zCoord,
+              position: { x: xCoord, y: yCoord, z: zCoord },
+            }
+          : {}),
       };
     })
     .sort((a, b) => a.spawnId.localeCompare(b.spawnId));
@@ -2584,8 +2633,8 @@ export function serializeSpawnsFile(
       $schema: 'woa.content.v2',
       schemaVersion: CURRENT_MOD_CONTENT_SCHEMA_VERSION,
       recordType: 'content_collection',
+      collectionType: 'spawns',
       modId,
-      contentType: 'spawns',
       worldSpawnCount: worldSpawns.length,
       worldSpawns,
       entries: [...standaloneEntries, ...worldSpawns].sort((a, b) =>
@@ -2685,7 +2734,7 @@ export function buildStandardRegistryJson(
   manifest: ModManifest,
   contents: ModContentDatabase,
   assets: ModAsset[],
-  options?: { activeDataFiles?: Record<string, string> }
+  options?: { activeDataFiles?: Record<string, string>; strictIdConflicts?: boolean }
 ): string {
   const animations = contents.animations ?? [];
   const audioCues = contents.audioCues ?? [];
@@ -2881,14 +2930,18 @@ export function buildStandardRegistryJson(
         },
         { contents, entityKindById }
       );
+      const firstPt = Array.isArray(e.spawnPoints) ? e.spawnPoints[0] : undefined;
       return {
         id: e.id,
         type: 'spawns' as const,
-        contentType: 'spawns' as CanonicalContentType,
+        contentType: targetContentType,
+        targetContentType,
         name: e.name,
         displayName: e.name,
         entityId: e.entityId,
-        targetContentType,
+        ...(typeof firstPt?.x === 'number' && Number.isFinite(firstPt.x) ? { x: firstPt.x } : {}),
+        ...(typeof firstPt?.y === 'number' && Number.isFinite(firstPt.y) ? { y: firstPt.y } : {}),
+        ...(typeof firstPt?.z === 'number' && Number.isFinite(firstPt.z) ? { z: firstPt.z } : {}),
         spawnPoints: e.spawnPoints,
         biomes: e.biomes,
         ...regLocalized(e),
@@ -3045,11 +3098,19 @@ export function buildStandardRegistryJson(
     })),
   ];
 
-  // Deduplicate by canonical id and sort deterministically
+  // Deduplicate identical canonical entries; detect conflicting definitions sharing the same ID
   const deduplicatedEntriesMap = new Map<string, (typeof allEntries)[number]>();
+  const fingerprintById = new Map<string, string>();
   for (const item of allEntries) {
-    if (!deduplicatedEntriesMap.has(item.id)) {
+    const fp = canonicalStableStringify(item);
+    const existing = deduplicatedEntriesMap.get(item.id);
+    if (!existing) {
       deduplicatedEntriesMap.set(item.id, item);
+      fingerprintById.set(item.id, fp);
+    } else if (fingerprintById.get(item.id) !== fp && options?.strictIdConflicts) {
+      throw new Error(
+        `Duplicate ${item.type} ID "${item.id}" conflicts with an existing ${existing.type} definition.`
+      );
     }
   }
   const uniqueContentEntries = Array.from(deduplicatedEntriesMap.values()).sort((a, b) =>
@@ -3232,7 +3293,11 @@ export function buildStandardRegistryJson(
       },
       dataFiles: resolvedDataFiles,
       assets: assetRegistryRecords,
-      entries: [...uniqueContentEntries, ...standaloneAssetEntries],
+      // Single authoritative registration: entities belonging to data/*.json are indexed in
+      // contentIndex for tooling/lookup only; entries holds strictly standalone unowned assets
+      // so the game runtime never registers content entities twice.
+      contentIndex: uniqueContentEntries,
+      entries: standaloneAssetEntries,
     },
     null,
     2
@@ -3548,6 +3613,16 @@ function hydrateEntriesFromJson<T extends WoAContentBase>(
 
       delete hydrated.contentType;
       delete hydrated.spawn;
+      if (prefix === 'spawn' && safeItem.ruleSource === 'spawn_definition') {
+        delete hydrated.ruleSource;
+        delete hydrated.spawnId;
+        delete hydrated.contentId;
+        delete hydrated.targetContentType;
+        delete hydrated.x;
+        delete hydrated.y;
+        delete hydrated.z;
+        delete hydrated.position;
+      }
 
       return hydrated as T;
     });

@@ -74,7 +74,18 @@ export interface RuntimeRegisteredRecord {
   modId: string;
   category: string;
   dataFile: string;
+  fingerprint: string;
   data: Record<string, unknown>;
+}
+
+export interface RuntimeLoadedModSession {
+  modId: string;
+  modName: string;
+  version: string;
+  digest: string;
+  loadedAt: string;
+  registeredIds: string[];
+  categoriesLoaded: Record<string, number>;
 }
 
 export interface RuntimeModLoadResult {
@@ -86,6 +97,7 @@ export interface RuntimeModLoadResult {
   schemaVersion?: number;
   registeredCount: number;
   skippedCount: number;
+  alreadyLoaded: boolean;
   idempotentReloaded: boolean;
   errors: CanonicalValidationError[];
   warnings: string[];
@@ -106,6 +118,40 @@ function nonEmptyString(val: unknown): string {
 
 function finiteNumber(val: unknown): number | null {
   return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function canonicalSortValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map((item) => canonicalSortValue(item));
+  }
+  if (val && typeof val === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(val as Record<string, unknown>).sort()) {
+      const v = (val as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        sorted[key] = canonicalSortValue(v);
+      }
+    }
+    return sorted;
+  }
+  return val;
+}
+
+export function canonicalStableStringify(val: unknown): string {
+  return JSON.stringify(canonicalSortValue(val));
+}
+
+function computeSimpleStringHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + ((i & 0xff) << 3);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
 export function normalizeCanonicalAudioPath(rawPath: string): string {
@@ -566,6 +612,55 @@ export function validateCanonicalRegistryDocument(
     }
   }
 
+  if (Array.isArray(doc.contentIndex)) {
+    const seenIndexIds = new Set<string>();
+    for (let i = 0; i < doc.contentIndex.length; i++) {
+      const idxRec = asRecord(doc.contentIndex[i]);
+      if (!idxRec) {
+        errors.push({
+          file,
+          category: 'registry',
+          entryId: `contentIndex#${i + 1}`,
+          code: 'INVALID_REGISTRY_ENTRY',
+          message: `${file} contentIndex #${i + 1} is not an object`,
+        });
+        continue;
+      }
+      const idxId = nonEmptyString(idxRec.id);
+      const idxType = normalizeRegistryCategoryKey(idxRec.type ?? idxRec.contentType);
+      if (!idxId) {
+        errors.push({
+          file,
+          category: idxType || 'registry',
+          entryId: `contentIndex#${i + 1}`,
+          code: 'MISSING_ENTRY_ID',
+          message: `${file} contentIndex #${i + 1} is missing 'id'`,
+        });
+        continue;
+      }
+      if (nonEmptyString(idxRec.contentType).toLowerCase() === 'spawns') {
+        errors.push({
+          file,
+          category: 'spawns',
+          entryId: idxId,
+          code: 'UNSUPPORTED_SPAWN_CONTENT_TYPE',
+          message: `${file} contentIndex entry '${idxId}' has unsupported contentType 'spawns'`,
+        });
+      }
+      if (seenIndexIds.has(idxId)) {
+        errors.push({
+          file,
+          category: idxType || 'registry',
+          entryId: idxId,
+          code: 'DUPLICATE_REGISTRY_ID',
+          message: `${file}: Duplicate ${idxType || 'registry'} ID ${idxId}`,
+        });
+      } else {
+        seenIndexIds.add(idxId);
+      }
+    }
+  }
+
   const dataFiles: Record<string, string> = {};
   const rawDataFiles = asRecord(doc.dataFiles);
   if (rawDataFiles) {
@@ -873,8 +968,37 @@ export function validateCanonicalContentEntry(
           message: `Spawn rule '${id}' in ${file} is missing target entityId/contentId`,
         });
       }
-      const isCompiled = rec.ruleSource === 'content_spawn_config' || rec.position !== undefined;
-      if (!isCompiled) {
+
+      const mode = nonEmptyString(rec.mode).toLowerCase();
+      const isRelativeMode = mode === 'relative_reference' || mode === 'relative_to_object';
+      const isCompiled =
+        rec.ruleSource === 'content_spawn_config' ||
+        rec.position !== undefined ||
+        rec.x !== undefined ||
+        rec.z !== undefined ||
+        mode === 'absolute' ||
+        mode === 'fixed' ||
+        mode === 'exact_coordinates';
+
+      const pos = asRecord(rec.position);
+      const hasInvalidDirectCoord =
+        (rec.x !== undefined && finiteNumber(rec.x) === null) ||
+        (rec.z !== undefined && finiteNumber(rec.z) === null) ||
+        (rec.y !== undefined && finiteNumber(rec.y) === null);
+      const resolvedX = rec.x !== undefined ? finiteNumber(rec.x) : finiteNumber(pos?.x);
+      const resolvedZ = rec.z !== undefined ? finiteNumber(rec.z) : finiteNumber(pos?.z);
+
+      if (hasInvalidDirectCoord || (isCompiled && !isRelativeMode && (resolvedX === null || resolvedZ === null))) {
+        errors.push({
+          file,
+          category,
+          entryId: id,
+          code: 'INVALID_SPAWN_COORDINATES',
+          message: `Spawn rule '${id}' requires numeric 'x' and 'z' coordinates.`,
+        });
+      }
+
+      if (rec.ruleSource === 'spawn_definition' || (!isCompiled && rec.ruleSource !== 'content_spawn_config')) {
         const pts = Array.isArray(rec.spawnPoints) ? rec.spawnPoints : [];
         const biomes = Array.isArray(rec.biomes) ? rec.biomes : [];
         if (pts.length === 0 || biomes.length === 0) {
@@ -885,6 +1009,20 @@ export function validateCanonicalContentEntry(
             code: 'INVALID_SPAWN_RULE',
             message: `Standalone spawn '${id}' in ${file} requires non-empty 'spawnPoints' and 'biomes'`,
           });
+        } else {
+          const invalidPoint = pts.some((rawPt) => {
+            const pt = asRecord(rawPt);
+            return !pt || finiteNumber(pt.x) === null || finiteNumber(pt.z) === null;
+          });
+          if (invalidPoint) {
+            errors.push({
+              file,
+              category,
+              entryId: id,
+              code: 'INVALID_SPAWN_COORDINATES',
+              message: `Spawn rule '${id}' requires numeric 'x' and 'z' coordinates.`,
+            });
+          }
         }
       }
       break;
@@ -923,11 +1061,13 @@ export class WoamodRuntimeRegistry {
   private readonly recordsById = new Map<string, RuntimeRegisteredRecord>();
   private readonly modIdsByMod = new Map<string, Set<string>>();
   private readonly modVersions = new Map<string, string>();
+  private readonly loadedMods = new Map<string, RuntimeLoadedModSession>();
 
   clear(): void {
     this.recordsById.clear();
     this.modIdsByMod.clear();
     this.modVersions.clear();
+    this.loadedMods.clear();
   }
 
   getRegisteredIds(): string[] {
@@ -944,17 +1084,101 @@ export class WoamodRuntimeRegistry {
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 
+  isModLoaded(modId: string): boolean {
+    return this.loadedMods.has(modId);
+  }
+
+  getLoadedModSession(modId: string): RuntimeLoadedModSession | undefined {
+    const session = this.loadedMods.get(modId);
+    if (!session) return undefined;
+    return {
+      ...session,
+      registeredIds: [...session.registeredIds],
+      categoriesLoaded: { ...session.categoriesLoaded },
+    };
+  }
+
+  getLoadedModIds(): string[] {
+    return Array.from(this.loadedMods.keys()).sort();
+  }
+
+  unloadMod(modId: string): boolean {
+    const hadMod = this.loadedMods.has(modId) || this.modIdsByMod.has(modId);
+    this.removeModEntries(modId);
+    return hadMod;
+  }
+
+  registerRecordIdempotent(input: {
+    id: string;
+    modId: string;
+    category: string;
+    dataFile: string;
+    data: Record<string, unknown>;
+  }): { status: 'registered' | 'idempotent'; record: RuntimeRegisteredRecord } {
+    const fingerprint = canonicalStableStringify({
+      category: input.category,
+      data: input.data,
+    });
+    const candidate: RuntimeRegisteredRecord = {
+      id: input.id,
+      modId: input.modId,
+      category: input.category,
+      dataFile: input.dataFile,
+      fingerprint,
+      data: input.data,
+    };
+
+    const existing = this.recordsById.get(input.id);
+    if (existing) {
+      if (
+        existing.modId === input.modId &&
+        existing.category === input.category &&
+        existing.fingerprint === fingerprint
+      ) {
+        return { status: 'idempotent', record: existing };
+      }
+      throw new Error(
+        `Duplicate ${input.category} ID '${input.id}' conflicts with existing ${existing.category} definition from mod '${existing.modId}'`
+      );
+    }
+
+    this.recordsById.set(input.id, candidate);
+    let owned = this.modIdsByMod.get(input.modId);
+    if (!owned) {
+      owned = new Set<string>();
+      this.modIdsByMod.set(input.modId, owned);
+    }
+    owned.add(input.id);
+    return { status: 'registered', record: candidate };
+  }
+
   private removeModEntries(modId: string): void {
     const owned = this.modIdsByMod.get(modId);
-    if (!owned) return;
-    for (const id of owned) {
-      const rec = this.recordsById.get(id);
-      if (rec && rec.modId === modId) {
-        this.recordsById.delete(id);
+    if (owned) {
+      for (const id of owned) {
+        const rec = this.recordsById.get(id);
+        if (rec && rec.modId === modId) {
+          this.recordsById.delete(id);
+        }
       }
     }
     this.modIdsByMod.delete(modId);
     this.modVersions.delete(modId);
+    this.loadedMods.delete(modId);
+  }
+
+  async reloadArchive(
+    archiveSource: Blob | ArrayBuffer | Uint8Array | JSZip,
+    options?: {
+      dependencyIds?: ReadonlySet<string>;
+      allowSameModCrossRefWarnings?: boolean;
+    }
+  ): Promise<RuntimeModLoadResult> {
+    return this.loadArchive(archiveSource, {
+      ...options,
+      forceReload: true,
+      allowIdempotentReload: true,
+    });
   }
 
   async loadArchive(
@@ -962,6 +1186,7 @@ export class WoamodRuntimeRegistry {
     options?: {
       dependencyIds?: ReadonlySet<string>;
       allowIdempotentReload?: boolean;
+      forceReload?: boolean;
       allowSameModCrossRefWarnings?: boolean;
     }
   ): Promise<RuntimeModLoadResult> {
@@ -1000,6 +1225,7 @@ export class WoamodRuntimeRegistry {
         version: '',
         registeredCount: 0,
         skippedCount: 0,
+        alreadyLoaded: false,
         idempotentReloaded: false,
         errors,
         warnings,
@@ -1030,6 +1256,7 @@ export class WoamodRuntimeRegistry {
         version: '',
         registeredCount: 0,
         skippedCount: 0,
+        alreadyLoaded: false,
         idempotentReloaded: false,
         errors,
         warnings,
@@ -1234,10 +1461,17 @@ export class WoamodRuntimeRegistry {
         const entryId = nonEmptyString(rec.id);
         if (!entryId) return;
 
-        // Deduplicate check across archive (spawns may share spawnId namespace separately only if distinct from entity IDs,
-        // and rule IDs inside spawns.json must also be unique)
+        // Deduplicate check across archive: identical canonical object is idempotent,
+        // whereas two distinct objects sharing the same ID are an explicit conflict.
+        const fingerprint = canonicalStableStringify({
+          category,
+          data: rec,
+        });
         const existing = seenIdsInArchive.get(entryId);
         if (existing) {
+          if (existing.category === category && existing.fingerprint === fingerprint) {
+            return;
+          }
           errors.push({
             file: filePath,
             category,
@@ -1253,6 +1487,7 @@ export class WoamodRuntimeRegistry {
           modId,
           category,
           dataFile: filePath,
+          fingerprint,
           data: rec,
         };
         seenIdsInArchive.set(entryId, recordObj);
@@ -1299,7 +1534,9 @@ export class WoamodRuntimeRegistry {
       categoriesLoaded[category] = mergedCategoryEntries.length;
     }
 
-    // 4. Verify all registry.json content entries align cleanly with canonical data files
+    // 4. Verify all registry.json entries align cleanly with canonical data files
+    // NOTE: data/*.json is the single authoritative registration source for typed entities;
+    // data/registry.json entries do NOT register duplicate entities on top of data/*.json.
     for (const regRec of registryEntries) {
       const regId = nonEmptyString(regRec.id);
       const regCat = normalizeRegistryCategoryKey(regRec.type ?? regRec.contentType ?? regRec.category);
@@ -1467,10 +1704,10 @@ export class WoamodRuntimeRegistry {
       checkCrossRef(CANONICAL_DATA_FILE_MAP.dialogs, 'dialogs', did, 'npcId', nonEmptyString(dlg.npcId));
     }
 
-    // 7. Registry conflict check + Idempotent atomic registration
+    // 7. Registry conflict check + Transactional Idempotent Session Guard
     const allowIdempotent = options?.allowIdempotentReload !== false;
-    const isReload = this.modIdsByMod.has(modId);
-    if (isReload && !allowIdempotent) {
+    const isReload = this.modIdsByMod.has(modId) || this.loadedMods.has(modId);
+    if (isReload && !allowIdempotent && !options?.forceReload) {
       errors.push({
         file: manifestFile.name,
         category: 'registry',
@@ -1503,6 +1740,7 @@ export class WoamodRuntimeRegistry {
         schemaVersion,
         registeredCount: 0,
         skippedCount: 0,
+        alreadyLoaded: false,
         idempotentReloaded: false,
         errors,
         warnings,
@@ -1512,11 +1750,40 @@ export class WoamodRuntimeRegistry {
       };
     }
 
-    // Deterministic sort & atomic idempotent commit
+    const sortedRecords = [...pendingRecords].sort((a, b) => a.id.localeCompare(b.id));
+    const archiveDigest = computeSimpleStringHash(
+      canonicalStableStringify({
+        modId,
+        version,
+        records: sortedRecords.map((r) => ({ id: r.id, category: r.category, fingerprint: r.fingerprint })),
+      })
+    );
+
+    const existingSession = this.loadedMods.get(modId);
+    if (existingSession && !options?.forceReload && existingSession.digest === archiveDigest) {
+      return {
+        valid: true,
+        modId,
+        modName,
+        version,
+        modApiVersion,
+        schemaVersion,
+        registeredCount: existingSession.registeredIds.length,
+        skippedCount: 0,
+        alreadyLoaded: true,
+        idempotentReloaded: true,
+        errors: [],
+        warnings,
+        registryEntriesCount: registryEntries.length,
+        categoriesLoaded,
+        entriesByCategory,
+      };
+    }
+
+    // Atomic transactional commit (stage verified cleanly above; now update live registry cleanly)
     if (isReload) {
       this.removeModEntries(modId);
     }
-    const sortedRecords = [...pendingRecords].sort((a, b) => a.id.localeCompare(b.id));
     const ownedSet = new Set<string>();
     for (const rec of sortedRecords) {
       this.recordsById.set(rec.id, rec);
@@ -1525,6 +1792,15 @@ export class WoamodRuntimeRegistry {
     if (modId) {
       this.modIdsByMod.set(modId, ownedSet);
       this.modVersions.set(modId, version);
+      this.loadedMods.set(modId, {
+        modId,
+        modName,
+        version,
+        digest: archiveDigest,
+        loadedAt: new Date().toISOString(),
+        registeredIds: Array.from(ownedSet),
+        categoriesLoaded: { ...categoriesLoaded },
+      });
     }
 
     return {
@@ -1536,6 +1812,7 @@ export class WoamodRuntimeRegistry {
       schemaVersion,
       registeredCount: sortedRecords.length,
       skippedCount: 0,
+      alreadyLoaded: false,
       idempotentReloaded: isReload,
       errors: [],
       warnings,

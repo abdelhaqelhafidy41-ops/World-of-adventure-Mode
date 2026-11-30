@@ -238,15 +238,22 @@ test('1. Valid item exports cleanly with id, name, and all optional fields in da
   assert.equal(runtimeRes.entriesByCategory.items.length, 1);
 
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
-  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+  const itemsJson = JSON.parse(await zip.file('data/items.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
   };
-  const regItem = regJson.entries.find((e) => e.id === item.id)!;
-  assert.ok(regItem);
-  assert.equal(regItem.name, 'Starlight Tonic');
-  assert.equal(regItem.icon, iconImport.asset.path);
-  assert.equal(regItem.stackSize, 16);
-  assert.equal(regItem.rarity, 'rare');
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  assert.equal(regJson.entries.some((e) => e.id === item.id), false);
+  const idxItem = regJson.contentIndex.find((e) => e.id === item.id)!;
+  assert.ok(idxItem);
+  assert.equal(idxItem.name, 'Starlight Tonic');
+  const dataItem = itemsJson.entries.find((e) => e.id === item.id)!;
+  assert.equal(dataItem.name, 'Starlight Tonic');
+  assert.equal(dataItem.icon, iconImport.asset.path);
+  assert.equal(dataItem.stackSize, 16);
+  assert.equal(dataItem.rarity, 'rare');
   assert.equal((runtimeRes.entriesByCategory.items[0].customProperties as Record<string, unknown>).healAmount, 45);
 });
 
@@ -308,16 +315,22 @@ test('3. Valid weapon preserves weapon registry entry and properties without con
   assert.equal(runtimeRes.entriesByCategory.items?.length ?? 0, 0);
 
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
-  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+  const weaponsJson = JSON.parse(await zip.file('data/weapons.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
   };
-  const wpnReg = regJson.entries.find((e) => e.id === weapon.id)!;
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  assert.equal(regJson.entries.some((e) => e.id === weapon.id), false);
+  const wpnReg = regJson.contentIndex.find((e) => e.id === weapon.id)!;
   assert.equal(wpnReg.type, 'weapons');
-  assert.equal(wpnReg.damage, 42);
-  assert.equal(wpnReg.attackSpeed, 1.4);
-  assert.equal(wpnReg.range, 2.8);
-  assert.equal(wpnReg.durability, 360);
-  assert.equal(wpnReg.animation, 'arc_slash');
+  const wpnData = weaponsJson.entries.find((e) => e.id === weapon.id)!;
+  assert.equal(wpnData.damage, 42);
+  assert.equal(wpnData.attackSpeed, 1.4);
+  assert.equal(wpnData.range, 2.8);
+  assert.equal(wpnData.durability, 360);
+  assert.equal(wpnData.animation, 'arc_slash');
 });
 
 // 4. Invalid weapon blocks export
@@ -358,14 +371,20 @@ test('5. Valid armor preserves slot, defense, durability, weight, model, and ico
   assert.equal(runtimeRes.entriesByCategory.armor.length, 1);
 
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
-  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+  const armorJson = JSON.parse(await zip.file('data/armor.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
   };
-  const regArmor = regJson.entries.find((e) => e.id === armor.id)!;
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  assert.equal(regJson.entries.some((e) => e.id === armor.id), false);
+  const regArmor = regJson.contentIndex.find((e) => e.id === armor.id)!;
   assert.equal(regArmor.type, 'armor');
-  assert.equal(regArmor.slot, 'chest');
-  assert.equal(regArmor.defense, 28);
-  assert.equal(regArmor.durability, 420);
+  const armorData = armorJson.entries.find((e) => e.id === armor.id)!;
+  assert.equal(armorData.slot, 'chest');
+  assert.equal(armorData.defense, 28);
+  assert.equal(armorData.durability, 420);
 });
 
 // 6. Invalid armor blocks export
@@ -423,8 +442,10 @@ test('7. Valid building exports id, name, nameEn, localized.name, footprint, pie
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
   const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
   };
-  const bReg = regJson.entries.find((e) => e.id === building.id)!;
+  assert.equal(regJson.entries.some((e) => e.id === building.id), false);
+  const bReg = regJson.contentIndex.find((e) => e.id === building.id)!;
   assert.equal(bReg.name, 'Beacon Hall');
   assert.equal(bReg.nameEn, 'Beacon Hall');
   assert.equal(((bReg.localized as Record<string, unknown>)?.name as Record<string, string>)?.en, 'Beacon Hall');
@@ -481,14 +502,20 @@ test('9. Valid decoration (worldObjects) exports id, name, nameEn, localized.nam
   assert.equal(runtimeRes.entriesByCategory.decorations.length, 1);
 
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
-  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+  const decoJson = JSON.parse(await zip.file('data/world_objects.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
   };
-  const dReg = regJson.entries.find((e) => e.id === deco.id)!;
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  assert.equal(regJson.entries.some((e) => e.id === deco.id), false);
+  const dReg = regJson.contentIndex.find((e) => e.id === deco.id)!;
   assert.equal(dReg.type, 'decorations');
   assert.equal(dReg.nameEn, 'Sky Lantern');
-  assert.equal(dReg.scale, 1.25);
-  assert.equal(dReg.interactionPrompt, 'Light Lantern');
+  const dData = decoJson.entries.find((e) => e.id === deco.id)!;
+  assert.equal(dData.scale, 1.25);
+  assert.equal(dData.interactionPrompt, 'Light Lantern');
 });
 
 // 10. Invalid decoration blocks export
@@ -534,6 +561,7 @@ test('11. Monsters, NPCs, and Materials register exactly once (no duplicate cont
   const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
     content?: unknown;
     entries: Array<{ id: string; type: string }>;
+    contentIndex: Array<{ id: string; type: string }>;
     dataFiles: Record<string, string>;
   };
   const modJson = JSON.parse(await zip.file('mod.json')!.async('string')) as {
@@ -541,13 +569,15 @@ test('11. Monsters, NPCs, and Materials register exactly once (no duplicate cont
   };
 
   assert.equal(regJson.content, undefined);
-  assert.equal(regJson.entries.filter((e) => e.id === monster.id).length, 1);
-  assert.equal(regJson.entries.filter((e) => e.id === npc.id).length, 1);
-  assert.equal(regJson.entries.filter((e) => e.id === mat.id).length, 1);
+  assert.equal(regJson.entries.length, 0);
+  assert.equal(regJson.contentIndex.filter((e) => e.id === monster.id).length, 1);
+  assert.equal(regJson.contentIndex.filter((e) => e.id === npc.id).length, 1);
+  assert.equal(regJson.contentIndex.filter((e) => e.id === mat.id).length, 1);
   assert.equal(Object.values(regJson.dataFiles).includes('data/characters.json'), false);
   assert.equal(Object.values(regJson.dataFiles).includes('data/creatures.json'), false);
   assert.equal(Object.values(modJson.registries).includes('data/characters.json'), false);
   assert.equal(Object.values(modJson.registries).includes('data/creatures.json'), false);
+  assert.equal(Object.values(modJson.registries).includes('data/registry.json'), false);
 });
 
 // 12. Duplicate registry ID fails explicitly
@@ -720,12 +750,18 @@ test('17. Valid loot_table emits id, name, rollsMin, rollsMax, guaranteeOne, and
   assert.equal(runtimeRes.entriesByCategory.loot_tables.length, 1);
 
   const zip = await JSZip.loadAsync(await exported.blob!.arrayBuffer());
-  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+  const lootJson = JSON.parse(await zip.file('data/loot_tables.json')!.async('string')) as {
     entries: Array<Record<string, unknown>>;
   };
-  const ltReg = regJson.entries.find((e) => e.id === lt.id)!;
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  assert.equal(regJson.entries.some((e) => e.id === lt.id), false);
+  const ltReg = regJson.contentIndex.find((e) => e.id === lt.id)!;
   assert.equal(ltReg.type, 'loot_tables');
-  assert.ok(Array.isArray(ltReg.entries) && ltReg.entries.length === 1);
+  const ltData = lootJson.entries.find((e) => e.id === lt.id)!;
+  assert.ok(Array.isArray(ltData.entries) && ltData.entries.length === 1);
 });
 
 // 18. Invalid loot table fails validation & blocks export
@@ -964,4 +1000,246 @@ test('24. Versioning enforces modApiVersion=1 vs modApiVersion=2, keeps game met
   const bumpedRt = await parseAndValidateWoamodArchive(bumpedZip);
   assert.equal(bumpedRt.valid, false);
   assert.ok(bumpedRt.errors.some((e) => e.code === 'UNSUPPORTED_MOD_API_VERSION'));
+});
+
+// 25. Skyreach Relics exact-once registration across all 14 reported IDs, single authoritative path & no spawn contentType='spawns'
+test('25. Skyreach Relics registers all 14 content IDs + spawns exactly once with numeric x/z coords and zero data/registry.json duplication', async () => {
+  const sample = createStarterSampleProject();
+  const exported = await exportModArchiveBlob(sample, 'universal');
+  assert.equal(exported.report.success, true, JSON.stringify(exported.report.diagnostics));
+  assert.ok(exported.blob);
+
+  const zip = await JSZip.loadAsync(await exported.blob.arrayBuffer());
+  const modJson = JSON.parse(await zip.file('mod.json')!.async('string')) as {
+    modId: string;
+    registries: Record<string, string>;
+  };
+  const regJson = JSON.parse(await zip.file('data/registry.json')!.async('string')) as {
+    entries: Array<Record<string, unknown>>;
+    contentIndex: Array<Record<string, unknown>>;
+  };
+  const spawnsJson = JSON.parse(await zip.file('data/spawns.json')!.async('string')) as {
+    contentType?: string;
+    collectionType?: string;
+    entries: Array<Record<string, unknown>>;
+    worldSpawns: Array<Record<string, unknown>>;
+  };
+
+  assert.equal(Object.values(modJson.registries).includes('data/registry.json'), false);
+  assert.equal(regJson.entries.length, 0, 'data/registry.json.entries must not duplicate data/*.json entries');
+  assert.equal(spawnsJson.contentType, undefined);
+  assert.equal(spawnsJson.collectionType, 'spawns');
+
+  for (const sp of [...spawnsJson.entries, ...spawnsJson.worldSpawns]) {
+    assert.notEqual(sp.contentType, 'spawns');
+    assert.ok(CANONICAL_SPAWN_TARGET_SET.has(String(sp.contentType)), `Invalid spawn contentType: ${String(sp.contentType)}`);
+    assert.equal(typeof sp.x, 'number');
+    assert.equal(typeof sp.z, 'number');
+    assert.ok(Number.isFinite(sp.x) && Number.isFinite(sp.z));
+  }
+
+  const runtime = new WoamodRuntimeRegistry();
+  const loadRes = await runtime.loadArchive(exported.blob);
+  assert.equal(loadRes.valid, true, JSON.stringify(loadRes.errors));
+  assert.equal(loadRes.alreadyLoaded, false);
+
+  const expected14Ids = [
+    'com.adventureforge.skyreach_relics:mat_aether_slate',
+    'com.adventureforge.skyreach_relics:sfx_astral_slash',
+    'com.adventureforge.skyreach_relics:aether_shard',
+    'com.adventureforge.skyreach_relics:sky_tonic',
+    'com.adventureforge.skyreach_relics:relic_broadsword',
+    'com.adventureforge.skyreach_relics:skyguard_cuirass',
+    'com.adventureforge.skyreach_relics:loot_waystone_cache',
+    'com.adventureforge.skyreach_relics:craft_sky_tonic',
+    'com.adventureforge.skyreach_relics:clockwork_sentinel',
+    'com.adventureforge.skyreach_relics:warden_kael',
+    'com.adventureforge.skyreach_relics:skyreach_waystone_shrine',
+    'com.adventureforge.skyreach_relics:world_ridge_waystone',
+    'com.adventureforge.skyreach_relics:echoes_of_the_spire',
+    'com.adventureforge.skyreach_relics:skyreach_calibration',
+  ];
+  const allIds = runtime.getRegisteredIds();
+  for (const id of expected14Ids) {
+    assert.equal(allIds.filter((x) => x === id).length, 1, `Expected ${id} to register exactly once`);
+  }
+});
+
+// 26. Runtime lifecycle tests: double load, details-screen read, world switch, unload/reload, and transactional errors
+test('26. Runtime lifecycle: idempotent reload, UI details inspection, world transition, unload/reload, conflict detection, and spawn validation', async () => {
+  const sample = createStarterSampleProject();
+  const exported = await exportModArchiveBlob(sample, 'universal');
+  assert.ok(exported.blob);
+
+  const runtime = new WoamodRuntimeRegistry();
+
+  // Test 1: Load Skyreach Relics once
+  const load1 = await runtime.loadArchive(exported.blob);
+  assert.equal(load1.valid, true);
+  assert.equal(load1.alreadyLoaded, false);
+  const initialIds = runtime.getRegisteredIds();
+
+  // Test 2: Load Skyreach Relics twice -> idempotent, zero duplicates, alreadyLoaded=true
+  const load2 = await runtime.loadArchive(exported.blob);
+  assert.equal(load2.valid, true);
+  assert.equal(load2.alreadyLoaded, true);
+  assert.equal(load2.registeredCount, load1.registeredCount);
+  assert.deepEqual(runtime.getRegisteredIds(), initialIds);
+
+  // Test 3: Open and close mod details screen repeatedly -> zero duplicate registration
+  for (let i = 0; i < 5; i++) {
+    const session = runtime.getLoadedModSession(sample.manifest.modId);
+    assert.ok(session);
+    assert.equal(session.registeredIds.length, initialIds.length);
+  }
+  assert.deepEqual(runtime.getRegisteredIds(), initialIds);
+
+  // Test 4: Simulate world change / return without re-registering mod
+  assert.equal(runtime.isModLoaded(sample.manifest.modId), true);
+  const loadOnReturn = await runtime.loadArchive(exported.blob);
+  assert.equal(loadOnReturn.alreadyLoaded, true);
+  assert.deepEqual(runtime.getRegisteredIds(), initialIds);
+
+  // Test 5: Unload mod -> reload mod cleanly
+  const unloaded = runtime.unloadMod(sample.manifest.modId);
+  assert.equal(unloaded, true);
+  assert.equal(runtime.isModLoaded(sample.manifest.modId), false);
+  assert.equal(runtime.getRegisteredIds().length, 0);
+  const reloaded = await runtime.reloadArchive(exported.blob);
+  assert.equal(reloaded.valid, true);
+  assert.equal(reloaded.alreadyLoaded, false);
+  assert.deepEqual(runtime.getRegisteredIds(), initialIds);
+
+  // Test 6: Same canonical object registered twice internally -> idempotent, no duplicate
+  const sameObjRes = runtime.registerRecordIdempotent({
+    id: 'com.test.idem:custom_item',
+    modId: 'com.test.idem',
+    category: 'items',
+    dataFile: 'data/items.json',
+    data: { id: 'com.test.idem:custom_item', name: 'Idem Item', value: 10 },
+  });
+  assert.equal(sameObjRes.status, 'registered');
+  const repeatSameObjRes = runtime.registerRecordIdempotent({
+    id: 'com.test.idem:custom_item',
+    modId: 'com.test.idem',
+    category: 'items',
+    dataFile: 'data/items.json',
+    data: { value: 10, name: 'Idem Item', id: 'com.test.idem:custom_item' },
+  });
+  assert.equal(repeatSameObjRes.status, 'idempotent');
+
+  // Test 7: Two different objects with the same ID -> real conflict error
+  assert.throws(() =>
+    runtime.registerRecordIdempotent({
+      id: 'com.test.idem:custom_item',
+      modId: 'com.test.idem',
+      category: 'items',
+      dataFile: 'data/items.json',
+      data: { id: 'com.test.idem:custom_item', name: 'Conflicting Item', value: 99 },
+    })
+  );
+  runtime.unloadMod('com.test.idem');
+  const snapshotBeforeInvalid = runtime.getRegisteredIds();
+
+  // Test 8 & 9: Absolute spawn missing x or z -> fails before commit, runtime unmodified
+  const badCoordZip = await JSZip.loadAsync(await exported.blob.arrayBuffer());
+  badCoordZip.file(
+    'data/spawns.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      recordType: 'content_collection',
+      modId: 'com.test.bad_spawn_coords',
+      entries: [
+        {
+          id: 'com.test.bad_spawn_coords:spawn_no_z',
+          name: 'Broken Coord Spawn',
+          entityId: 'com.test.bad_spawn_coords:slime',
+          contentId: 'com.test.bad_spawn_coords:slime',
+          contentType: 'monster',
+          ruleSource: 'content_spawn_config',
+          mode: 'absolute',
+          x: 15,
+          y: 2,
+          biomes: ['plains'],
+        },
+      ],
+    })
+  );
+  badCoordZip.file(
+    'mod.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      modApiVersion: 1,
+      modId: 'com.test.bad_spawn_coords',
+      name: 'Bad Spawn Coords',
+      version: '1.0.0',
+    })
+  );
+  badCoordZip.file(
+    'data/monsters.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      modId: 'com.test.bad_spawn_coords',
+      entries: [{ id: 'com.test.bad_spawn_coords:slime', name: 'Slime' }],
+    })
+  );
+  badCoordZip.file(
+    'data/registry.json',
+    JSON.stringify({ schemaVersion: 2, modId: 'com.test.bad_spawn_coords', entries: [] })
+  );
+  const badCoordRes = await runtime.loadArchive(badCoordZip);
+  assert.equal(badCoordRes.valid, false);
+  assert.ok(badCoordRes.errors.some((e) => e.code === 'INVALID_SPAWN_COORDINATES'));
+  assert.equal(runtime.isModLoaded('com.test.bad_spawn_coords'), false);
+  assert.deepEqual(runtime.getRegisteredIds(), snapshotBeforeInvalid);
+
+  // Test 10: Unsupported spawn contentType='spawns' -> fails before commit, runtime unmodified
+  const badCtZip = await JSZip.loadAsync(await exported.blob.arrayBuffer());
+  badCtZip.file(
+    'mod.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      modApiVersion: 1,
+      modId: 'com.test.bad_spawn_ct2',
+      name: 'Bad Spawn CT',
+      version: '1.0.0',
+    })
+  );
+  badCtZip.file(
+    'data/monsters.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      modId: 'com.test.bad_spawn_ct2',
+      entries: [{ id: 'com.test.bad_spawn_ct2:slime', name: 'Slime' }],
+    })
+  );
+  badCtZip.file(
+    'data/spawns.json',
+    JSON.stringify({
+      schemaVersion: 2,
+      modId: 'com.test.bad_spawn_ct2',
+      entries: [
+        {
+          id: 'com.test.bad_spawn_ct2:spawn_bad_ct',
+          name: 'Bad CT Spawn',
+          entityId: 'com.test.bad_spawn_ct2:slime',
+          contentType: 'spawns',
+          x: 10,
+          y: 0,
+          z: 20,
+          spawnPoints: [{ x: 10, y: 0, z: 20 }],
+          biomes: ['plains'],
+        },
+      ],
+    })
+  );
+  badCtZip.file(
+    'data/registry.json',
+    JSON.stringify({ schemaVersion: 2, modId: 'com.test.bad_spawn_ct2', entries: [] })
+  );
+  const badCtRes = await runtime.loadArchive(badCtZip);
+  assert.equal(badCtRes.valid, false);
+  assert.ok(badCtRes.errors.some((e) => e.code === 'UNSUPPORTED_SPAWN_CONTENT_TYPE'));
+  assert.equal(runtime.isModLoaded('com.test.bad_spawn_ct2'), false);
+  assert.deepEqual(runtime.getRegisteredIds(), snapshotBeforeInvalid);
 });

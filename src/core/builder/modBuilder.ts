@@ -1899,20 +1899,26 @@ async function runBuildPipeline(
   const builtRegistryJson = rewriteAudioRefsToSounds(
     buildStandardRegistryJson(project.manifest, contents, collectedAssetsList, {
       activeDataFiles: registryDataFiles,
+      strictIdConflicts: true,
     })
   );
   zipEntries.set('data/registry.json', builtRegistryJson);
-  activeRegistries.registry = 'data/registry.json';
 
   let modJsonContentSummary: Array<{ id: string; contentType: CanonicalContentType; dataFile: string }> = [];
   let modJsonAssetSummary: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }> = [];
   try {
     const regObj = JSON.parse(builtRegistryJson) as {
+      contentIndex?: Array<{ id: string; type?: string; contentType: CanonicalContentType; dataFile?: string }>;
       entries?: Array<{ id: string; type?: string; contentType: CanonicalContentType; dataFile?: string }>;
       assets?: Array<{ id: string; assetType: string; contentType: CanonicalContentType; path: string; ownerId?: string }>;
     };
-    if (Array.isArray(regObj.entries)) {
-      modJsonContentSummary = regObj.entries
+    const indexItems = Array.isArray(regObj.contentIndex)
+      ? regObj.contentIndex
+      : Array.isArray(regObj.entries)
+        ? regObj.entries
+        : [];
+    if (indexItems.length > 0) {
+      modJsonContentSummary = indexItems
         .filter((c) => typeof c.dataFile === 'string' && c.dataFile.trim().length > 0)
         .map((c) => ({
           id: c.id,
@@ -2580,7 +2586,8 @@ export async function diagnoseWoamodSpawnArchive(
           const r = rec as Record<string, unknown>;
           const isCompiledRule =
             r.ruleSource === 'content_spawn_config' ||
-            (typeof r.contentId === 'string' &&
+            (r.ruleSource !== 'spawn_definition' &&
+              typeof r.contentId === 'string' &&
               r.contentId.trim().length > 0 &&
               r.position !== undefined);
 
@@ -2635,10 +2642,15 @@ export async function diagnoseWoamodSpawnArchive(
             const posObj = r.position as Record<string, unknown> | undefined;
             const rotObj = r.rotation as Record<string, unknown> | undefined;
             const scaleObj = r.scale as Record<string, unknown> | undefined;
+            const rawX = r.x !== undefined ? r.x : posObj?.x;
+            const rawY = r.y !== undefined ? r.y : posObj?.y;
+            const rawZ = r.z !== undefined ? r.z : posObj?.z;
+            const isRelativeMode =
+              mode === 'relative_reference' || mode === 'relative_to_object';
             const position = {
-              x: Number(posObj?.x),
-              y: Number(posObj?.y),
-              z: Number(posObj?.z),
+              x: typeof rawX === 'number' ? rawX : Number.NaN,
+              y: typeof rawY === 'number' ? rawY : 0,
+              z: typeof rawZ === 'number' ? rawZ : Number.NaN,
             };
             const rotation = {
               x: Number(rotObj?.x ?? 0),
@@ -2653,12 +2665,13 @@ export async function diagnoseWoamodSpawnArchive(
             const quantity = Number(r.quantity);
 
             if (
-              !Number.isFinite(position.x) ||
+              (!isRelativeMode && (!Number.isFinite(position.x) || !Number.isFinite(position.z))) ||
               !Number.isFinite(position.y) ||
-              !Number.isFinite(position.z)
+              (rawX !== undefined && !Number.isFinite(position.x)) ||
+              (rawZ !== undefined && !Number.isFinite(position.z))
             ) {
               errors.push(
-                `Spawn rule "${spawnId || contentId}" has invalid non-finite coordinates.`
+                `Spawn rule "${spawnId || contentId}" has invalid non-finite coordinates (requires numeric x and z).`
               );
             }
             if (
@@ -2726,11 +2739,19 @@ export async function diagnoseWoamodSpawnArchive(
               points[0] && typeof points[0] === 'object'
                 ? (points[0] as Record<string, unknown>)
                 : undefined;
+            const rawStandaloneX = r.x !== undefined ? r.x : firstPt?.x;
+            const rawStandaloneY = r.y !== undefined ? r.y : (firstPt?.y ?? 0);
+            const rawStandaloneZ = r.z !== undefined ? r.z : firstPt?.z;
             const pos = {
-              x: Number(firstPt?.x ?? 0),
-              y: Number(firstPt?.y ?? 0),
-              z: Number(firstPt?.z ?? 0),
+              x: typeof rawStandaloneX === 'number' ? rawStandaloneX : Number.NaN,
+              y: typeof rawStandaloneY === 'number' ? rawStandaloneY : Number.NaN,
+              z: typeof rawStandaloneZ === 'number' ? rawStandaloneZ : Number.NaN,
             };
+            if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z) || !Number.isFinite(pos.y)) {
+              errors.push(
+                `Spawn rule "${spawnDefId || entityId || idx + 1}" requires numeric 'x' and 'z' coordinates.`
+              );
+            }
             const rot = {
               x: 0,
               y: Number(firstPt?.yawDeg ?? 0),

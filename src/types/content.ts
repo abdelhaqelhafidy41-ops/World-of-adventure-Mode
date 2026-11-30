@@ -1148,6 +1148,7 @@ export interface CompiledWorldSpawnRule {
   ruleSource: 'content_spawn_config' | 'spawn_definition';
   spawnType: 'world_spawn' | 'biome_spawn';
   contentType: WorldSpawnContentKind | 'entity';
+  targetContentType?: WorldSpawnContentKind;
   contentId: string;
   entityId: string;
   contentName: string;
@@ -1157,6 +1158,9 @@ export interface CompiledWorldSpawnRule {
   mode: SpawnPositionMode;
   referenceObjectId: string;
   label: string;
+  x?: number;
+  y?: number;
+  z?: number;
   position: SpawnVec3;
   rotation: SpawnVec3;
   scale: SpawnVec3;

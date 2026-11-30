@@ -1953,7 +1953,8 @@ test('Events serialize to data/events.json, survive .woamod export/re-import, an
   assert.equal(manifestJson.registries.events, 'data/events.json');
   assert.equal(eventsJson.entries.length, 1);
   assert.equal(eventsJson.entries[0].id, ev.id);
-  assert.ok(registryJson.entries.some((e: { type: string; id: string }) => e.type === 'events' && e.id === ev.id));
+  assert.equal(registryJson.entries.some((e: { id: string }) => e.id === ev.id), false);
+  assert.ok(registryJson.contentIndex.some((e: { type: string; id: string }) => e.type === 'events' && e.id === ev.id));
   assert.equal(enJson.strings[`event.starter_sword_grant.name`], 'Starter Blade Blessing');
   assert.equal(arJson.strings[`event.starter_sword_grant.name`], 'بركة سيف البداية');
 

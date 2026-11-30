@@ -978,13 +978,16 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
     role?: string;
     content?: Array<{ id: string; contentType: string; dataFile: string }>;
     assets?: Array<{ path: string; assetType: string; contentType: string; ownerId?: string }>;
+    contentIndex?: Array<{ id: string; type: string; name?: string; nameEn?: string; contentType?: string; file?: string; dataFile?: string }>;
     entries?: Array<{ id: string; type: string; name?: string; nameEn?: string; contentType?: string; file?: string; dataFile?: string }>;
     dataFiles?: Record<string, string>;
   };
   assert.equal(registryJson.recordType, 'package_registry');
   assert.equal(registryJson.role, 'package_metadata');
   assert.equal(registryJson.content, undefined, 'data/registry.json must not emit duplicate content array');
-  assert.ok(Array.isArray(registryJson.entries) && registryJson.entries.length >= 6);
+  assert.ok(Array.isArray(registryJson.entries), 'data/registry.json must keep entries array');
+  assert.equal(registryJson.entries!.length, 0, 'data/registry.json.entries must not duplicate data/*.json entities');
+  assert.ok(Array.isArray(registryJson.contentIndex) && registryJson.contentIndex.length >= 6);
   assert.ok(Array.isArray(registryJson.assets) && registryJson.assets.length === 6);
   assert.ok(registryJson.dataFiles && typeof registryJson.dataFiles === 'object');
   const regDataFileValues = Object.values(registryJson.dataFiles!);
@@ -993,10 +996,10 @@ test('Canonical multi-entity packaging & validation: zero generic "data" categor
   assert.equal(regDataFileValues.includes('data/creatures.json'), false);
   assert.equal(regDataFileValues.includes('data/armor.json'), false);
   const seenRegistryIds = new Set<string>();
-  for (const e of registryJson.entries ?? []) {
+  for (const e of registryJson.contentIndex ?? []) {
     assert.notEqual(e.type, 'data');
     assert.notEqual(e.contentType, 'data');
-    assert.ok(e.name && e.name.trim().length > 0, `Registry entry ${e.id} must have name`);
+    assert.ok(e.name && e.name.trim().length > 0, `Registry index entry ${e.id} must have name`);
     assert.equal(seenRegistryIds.has(e.id), false, `Duplicate registry ID: ${e.id}`);
     seenRegistryIds.add(e.id);
   }

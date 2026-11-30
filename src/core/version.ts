@@ -149,25 +149,6 @@ const resolvedGame = resolveRuntimeCurrentGameVersion();
 const resolvedMin = resolveRuntimeMinSupportedGameVersion();
 const resolvedModApi = resolveRuntimeModApiConfig();
 
-function compareSemverCore(a: string, b: string): number {
-  const ma = SEMVER_TAG_REGEX.exec(a);
-  const mb = SEMVER_TAG_REGEX.exec(b);
-  if (!ma || !mb) return 0;
-  for (let i = 1; i <= 3; i += 1) {
-    const diff = Number(ma[i]) - Number(mb[i]);
-    if (diff !== 0) return diff;
-  }
-  if (ma[4] && !mb[4]) return -1;
-  if (!ma[4] && mb[4]) return 1;
-  return 0;
-}
-
-if (compareSemverCore(resolvedMin, resolvedGame.version) > 0) {
-  throw new Error(
-    `Invalid game compatibility range: minimumSupportedGameVersion (${resolvedMin}) exceeds currentGameVersion (${resolvedGame.version}).`
-  );
-}
-
 const resolvedBuiltAt =
   readInjectedViteEnv('VITE_WOA_BUILD_TIMESTAMP') ??
   readNodeProcessEnv('WOA_BUILD_TIMESTAMP');

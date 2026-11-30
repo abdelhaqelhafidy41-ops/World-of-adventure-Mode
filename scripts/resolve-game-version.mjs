@@ -212,12 +212,6 @@ export function resolveGameVersionConfig(options = {}) {
     );
   }
 
-  if (compareSemverVersions(minSupportedGameVersion, currentGameVersion) > 0) {
-    throw new Error(
-      `Invalid game compatibility range: minimumSupportedGameVersion (${minSupportedGameVersion}) exceeds currentGameVersion (${currentGameVersion}).`
-    );
-  }
-
   return {
     currentGameVersion,
     minSupportedGameVersion,

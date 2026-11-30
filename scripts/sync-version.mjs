@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  compareSemverVersions,
   normalizeGameVersionTag,
   resolveGameVersionConfig,
 } from './resolve-game-version.mjs';
@@ -121,13 +120,6 @@ const resolvedGame = resolveGameVersionConfig({
   gameMetadataPath: gameMetaPathArg,
   releaseMode: requireGameVersion ? true : undefined,
 });
-
-if (compareSemverVersions(resolvedGame.minSupportedGameVersion, resolvedGame.currentGameVersion) > 0) {
-  console.error(
-    `Invalid game compatibility range: minSupportedGameVersion ("${resolvedGame.minSupportedGameVersion}") > currentGameVersion ("${resolvedGame.currentGameVersion}")`
-  );
-  process.exit(1);
-}
 
 if (tagArg) {
   const normalizedTag = normalizeGameVersionTag(tagArg);

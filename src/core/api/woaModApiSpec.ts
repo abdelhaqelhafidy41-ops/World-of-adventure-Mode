@@ -589,7 +589,7 @@ export function resolveModGameVersionRange(
   } else {
     resolvedMax = baselineCurrent;
   }
-  if (compareGameVersions(resolvedMax, resolvedMin) < 0) {
+  if (explicitMax && compareGameVersions(resolvedMax, resolvedMin) < 0) {
     resolvedMax = resolvedMin;
   }
 
